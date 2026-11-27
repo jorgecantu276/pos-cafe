@@ -244,6 +244,12 @@ try {
         engine = 'linux'; distribution = 'Ubuntu-24.04'; kernel = [string]$engineReceipt.kernel; transport = 'owned-wsl-private-peer'; peerRestriction = 'windows-gateway-only';
         parity = @{ composeBind = 'verified'; rawCliBind = 'verified'; binaryCopy = 'verified'; windowsLoopbackPorts = $requiredPorts } }
 
+    # Pinned Supabase CLI uses this for actual startup DB/service connections.
+    # Its Docker API stays on the attested private peer; service ports were
+    # genuinely verified on Windows loopback above. Scope only this disposable
+    # driver process and its children; do not persist a host environment change.
+    $env:SUPABASE_SERVICES_HOSTNAME = '127.0.0.1'
+
     $phase = 'immutable-artifact-download'
     $runJson = & $gh 'run' 'view' ([string]$SourceRunId) '--repo' $repository '--json' 'headSha,status,conclusion' 2>$null
     if ($LASTEXITCODE -ne 0) { throw 'The selected source run could not be verified.' }
