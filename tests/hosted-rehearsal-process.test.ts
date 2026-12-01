@@ -122,6 +122,9 @@ if($result.Count -gt 60 -or @($result|Where-Object {$_.Length -gt 312}).Count){t
 $nested=@('Error: outer node failed with image progress') + @(1..120|ForEach-Object {'Image synthetic pulling '+$_}) + @('error from registry: Synthetic inner cause',"+ '$jwt'",'  at file:///C:/task/acceptance-ui.mjs:397:7') + @(1..80|ForEach-Object {'Container synthetic cleanup '+$_}) + @('Error: outer child failure')
 $nestedSafe=(ConvertTo-SafeRehearsalDiagnostic ($nested -join [Environment]::NewLine)) -join [Environment]::NewLine
 if(!$nestedSafe.Contains('Synthetic inner cause') -or !$nestedSafe.Contains('acceptance-ui.mjs:397') -or $nestedSafe.Contains($jwt)){throw 'Nested critical cause was lost behind progress or leaked private value'}
+$repair=@("At $privatePath" , '    + CategoryInfo : OperationStopped', '    + FullyQualifiedErrorId : No se pudo reanudar la base instalada.') + @(1..80|ForEach-Object {'Container synthetic cleanup '+$_}) + @('Error: outer child failure')
+$repairSafe=(ConvertTo-SafeRehearsalDiagnostic ($repair -join [Environment]::NewLine)) -join [Environment]::NewLine
+if(!$repairSafe.Contains('No se pudo reanudar la base instalada.') -or $repairSafe.Contains('SyntheticPrivate')){throw 'Installer error was lost behind cleanup or leaked a private path'}
 'primary-preserved-private-values-redacted'
 `);
   const result = await promisify(execFile)('pwsh.exe', ['-NoProfile', '-NonInteractive', '-File', script,

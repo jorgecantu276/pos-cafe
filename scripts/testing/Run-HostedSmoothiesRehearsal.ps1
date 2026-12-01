@@ -91,7 +91,7 @@ function ConvertTo-SafeRehearsalDiagnostic {
     })
     $primary = @()
     for ($index = 0; $index -lt $lines.Count; $index++) {
-        if ($lines[$index] -match '(?i)(?:^\s*(?:AssertionError|TimeoutError|Error[: ]|locator\.(?:click|fill|waitFor))|\b(?:ERR_ASSERTION|Rate exceeded|failed to|unexpected status|panic:|FATAL:))') {
+        if ($lines[$index] -match '(?i)(?:^\s*(?:AssertionError|TimeoutError|Error[: ]|locator\.(?:click|fill|waitFor))|\b(?:ERR_ASSERTION|FullyQualifiedErrorId|Rate exceeded|failed to|unexpected status|panic:|FATAL:))') {
             $primary += $index
             if ($primary.Count -eq 4) { break }
         }
