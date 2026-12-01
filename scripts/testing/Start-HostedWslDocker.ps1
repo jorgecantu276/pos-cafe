@@ -341,12 +341,17 @@ services:
         [void](Native $compiler @('/nologo', '/target:exe', "/out:$rawWrapper", (Join-Path $PSScriptRoot '../staging/docker-loopback.cs')))
         [void](Native $rawWrapper @('--pos-cafe-self-test'))
         $rawId = (Native $rawWrapper @('create', '--name', $rawName, '--label', "mx.pos-hosted-rehearsal=$owner", '-v', "${canary}:/fixture/canary.txt:ro", 'alpine:3.22', 'sha256sum', '/fixture/canary.txt')).Trim()
-        $rawHash = Canary-Hash (Docker @('start', '--attach', $rawId)) $expectedHash 'Attested raw Docker CLI bind'
+        # The short-lived container can exit before its attached stdout arrives.
+        # Read its recorded output after checking the actual container exit code.
+        [void](Docker @('start', $rawId))
+        $rawExit = Native -Executable $docker -Arguments @('wait', $rawId) -CloseInput -TimeoutSeconds 30
+        if ($rawExit -cne '0') { throw "Attested raw Docker CLI bind exited with status $rawExit." }
+        $rawHash = Canary-Hash (Docker @('logs', $rawId)) $expectedHash 'Attested raw Docker CLI bind'
     } finally {
         if ($rawId) {
             $rawOwner = (Docker @('inspect', '--format', '{{index .Config.Labels "mx.pos-hosted-rehearsal"}}', $rawId)).Trim()
             if ($rawOwner -cne $owner) { throw 'Refusing to remove an unowned canary container.' }
-            [void](Docker @('rm', $rawId))
+            [void](Docker @('rm', '--force', $rawId))
         }
         if (Test-Path -LiteralPath $composeFile) { [void](Docker @('compose', '--project-name', $project, '-f', $composeFile, 'down', '--volumes')) }
     }
