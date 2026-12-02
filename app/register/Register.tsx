@@ -92,6 +92,7 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
   const [userName, setUserName] = useState('Barista');
   const [isAdmin,setIsAdmin]=useState(false);
   const [drawer, setDrawer] = useState<DrawerStatus | null>(null);
+  const acceptsUSD = !smoothies || drawer?.rate != null;
   const [drawerActor, setDrawerActor] = useState('');
   const [closeAction, setCloseAction] = useState<'close'|'handoff'>('close');
   const [countConfirmed,setCountConfirmed] = useState(false);
@@ -887,12 +888,14 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
           const orderTotal = selectedPhoneOrder?.snapshot.total??getTotal(),orderItems=selectedPhoneOrder?.snapshot.items??items;
           if (!registerId || !orderItems.length || !Number.isFinite(orderTotal) || orderTotal <= 0 || isPaymentInsufficient) throw new Error('Revisa la orden, el turno y el importe recibido.');
           const cash = ['Efectivo','Mixto'].includes(paymentMethod);
-          if (cash && !smoothies && !Number.isInteger(parseAmount(amountReceivedUSD))) throw new Error('Recibe dólares enteros. El cambio se entrega en pesos.');
+          const tenderUSD = cash ? parseAmount(amountReceivedUSD) : 0;
+          if (cash && tenderUSD !== 0 && !acceptsUSD) throw new Error('Guarda el tipo de cambio antes de recibir dólares.');
+          if (cash && (!Number.isInteger(tenderUSD) || tenderUSD < 0)) throw new Error('Recibe dólares enteros. El cambio se entrega en pesos.');
           review = { startedAt: new Date().toISOString(), total: orderTotal, requestId: selectedPhoneOrder?crypto.randomUUID():binding!.requestId(),
             ...(clipEnabled && paymentMethod==='Tarjeta' ? {provider:'clip' as const} : {}),
             payload: checkoutPayload(orderItems, {
               register_id: registerId, expected_total: orderTotal, payment_method: paymentMethod.toLowerCase(),
-              tender_mxn: cash ? parseAmount(amountReceivedMXN) : 0, tender_usd: cash ? parseAmount(amountReceivedUSD) : 0,
+              tender_mxn: cash ? parseAmount(amountReceivedMXN) : 0, tender_usd: tenderUSD,
               customer_id: selectedPhoneOrder?selectedPhoneOrder.customer_id??null:customerId, order_type: selectedPhoneOrder?.snapshot.order_type??orderType, order_note: selectedPhoneOrder?.snapshot.order_note??orderNote, pager_number:selectedPhoneOrder||smoothies?null:pagerNumber,
               ...(selectedPhoneOrder?{phone_order_id:selectedPhoneOrder.id,phone_order_revision:selectedPhoneOrder.revision}:{}),
             }, !smoothies),
@@ -991,7 +994,7 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
   // 🟢 LA MATEMÁTICA PROTEGIDA DEL CAMBIO
   const totalReceivedCombinedMXN = receivedCashMXN(parseAmount(amountReceivedMXN),parseAmount(amountReceivedUSD),parseAmount(exchangeRate));
   const checkoutTotal=selectedPhoneOrder?.snapshot.total??getTotal();
-  const isPaymentInsufficient = (paymentMethod === 'Efectivo' || paymentMethod === 'Mixto') && (totalReceivedCombinedMXN < checkoutTotal || (!smoothies && !Number.isInteger(parseAmount(amountReceivedUSD))));
+  const isPaymentInsufficient = (paymentMethod === 'Efectivo' || paymentMethod === 'Mixto') && (totalReceivedCombinedMXN < checkoutTotal || !Number.isInteger(parseAmount(amountReceivedUSD)));
 
   const catalogNotice = (catalogStale || catalogCheckError) && <div role="status" className="relative z-10 flex flex-wrap items-center gap-3 border-b border-amber-200 bg-amber-50 px-5 py-3 text-sm text-amber-950"><span>{catalogStale ? 'El menú cambió. Actualiza y revisa el pedido antes de cobrar.' : catalogCheckError} {(selectedFamily || selectedProduct || showCheckoutModal) && 'Cierra la ventana actual para actualizar.'}{checkoutReview && 'Primero resuelve la venta pendiente.'}</span><button type="button" className="rounded-xl border bg-white px-4 py-2 font-semibold disabled:opacity-50" disabled={loading || !!selectedFamily || !!selectedProduct || showCheckoutModal || !!checkoutReview || isProcessingCheckout || isClosingShift || savingExpense || openingShift} onClick={refreshCatalog}>Actualizar menú</button></div>;
   const printStatus = <PrintDispatch key={printCheckoutKey} checkoutKey={printCheckoutKey} latestOrderId={savedSale?.id??phonePrintId} />;
@@ -1014,7 +1017,7 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
 
       {/* MODAL: APERTURA DE TURNO */}
       {drawerBlocked && drawer && <DrawerGate client={supabase} status={drawer} actor={drawerActor} isAdmin={isAdmin} reload={fetchData} logout={()=>void handleLogout()}/>}
-      {showApertura && !drawerBlocked && appearance==='workspace' && <WorkspaceOpening pesosOnly={smoothies} userName={userName} isAdmin={isAdmin} denominations={DENOMINATIONS} counts={breakdown} onCounts={setBreakdown}
+      {showApertura && !drawerBlocked && appearance==='workspace' && <WorkspaceOpening pesosOnly={!acceptsUSD} userName={userName} isAdmin={isAdmin} denominations={DENOMINATIONS} counts={breakdown} onCounts={setBreakdown}
         rate={exchangeRate} onRate={setExchangeRate} dollars={dollarsInBox} onDollars={setDollarsInBox} total={calculateTotalCash()} busy={openingShift}
         disabled={loading||!!loadError} onOpen={()=>void handleStartShift()} onLogout={()=>void handleLogout()} />}
       {showApertura && !drawerBlocked && appearance!=='workspace' && (
@@ -1155,7 +1158,7 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
                 </div>
 
                 <div className="space-y-4">
-                   {!smoothies && <p className="text-[10px] text-slate-500 uppercase font-black tracking-widest">1 USD = <span className="text-white">{exchangeRate} MXN</span></p>}
+                   {acceptsUSD && <p className="text-[10px] text-slate-500 uppercase font-black tracking-widest">1 USD = <span className="text-white">{exchangeRate} MXN</span></p>}
                    <button onClick={handleLogout} disabled={savingExpense || isClosingShift} className="flex items-center gap-2 text-red-400 font-bold hover:text-red-300 transition-colors text-sm">
                      <LogOut size={18}/> Salir y dejar mi turno abierto
                    </button>
@@ -1227,7 +1230,7 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
 
                 {/* TOTALES */}
                 <div className="p-4 bg-[#f5f5f7] rounded-[24px] border border-slate-100 mb-5 mt-auto">
-                   {!smoothies && <div className="flex justify-between items-center mb-3">
+                   {acceptsUSD && <div className="flex justify-between items-center mb-3">
                       <span className="text-[11px] font-bold text-slate-500 uppercase tracking-widest">Dólares en caja</span>
                       <div className="relative w-32">
                         <DollarSign className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 w-4 h-4" />
@@ -1572,7 +1575,7 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
 
       </>}
       {showCheckoutModal&&(appearance!=='owner'||selectedPhoneOrder)&&<PaymentView total={checkoutTotal} method={paymentMethod} mxn={amountReceivedMXN} usd={amountReceivedUSD} exchangeRate={parseAmount(exchangeRate)}
-        pagerNumber={selectedPhoneOrder?null:pagerNumber} onPagerNumber={selectedPhoneOrder||smoothies?undefined:setPagerNumber} smoothies={smoothies} clipEnabled={clipEnabled} phoneOrderLabel={selectedPhoneOrder?`Pedido por teléfono #${selectedPhoneOrder.folio} · ${selectedPhoneOrder.contact_name}`:undefined}
+        pagerNumber={selectedPhoneOrder?null:pagerNumber} onPagerNumber={selectedPhoneOrder||smoothies?undefined:setPagerNumber} smoothies={smoothies} acceptsUSD={acceptsUSD} clipEnabled={clipEnabled} phoneOrderLabel={selectedPhoneOrder?`Pedido por teléfono #${selectedPhoneOrder.folio} · ${selectedPhoneOrder.contact_name}`:undefined}
         orderType={selectedPhoneOrder?.snapshot.order_type??orderType} note={selectedPhoneOrder?.snapshot.order_note??orderNote} busy={isProcessingCheckout} insufficient={isPaymentInsufficient} onMethod={method=>{if(method===paymentMethod)return;setPaymentMethod(method);setAmountReceivedMXN('');setAmountReceivedUSD('');}}
         onMXN={setAmountReceivedMXN} onUSD={setAmountReceivedUSD} onOrderType={selectedPhoneOrder?()=>{}:setOrderType} onNote={selectedPhoneOrder?()=>{}:setOrderNote} onConfirm={()=>void processCheckout()} onClose={()=>{setShowCheckoutModal(false);setSelectedPhoneOrder(null);}}/>}
       {(selectedFamily || (appearance === 'workspace' && selectedProduct)) && <WorkspaceCustomization

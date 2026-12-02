@@ -149,12 +149,22 @@ try {
   await page.waitForURL(`${base}/`);
   if (audit) {
     const opening = page.getByRole('dialog', { name: 'Abrir caja' });
-    await opening.getByRole('spinbutton', { name: 'Piezas de 100 pesos' }).fill('3');
+    await opening.waitFor();
     assert.equal(await opening.getByLabel('Dólares iniciales').count(), 0);
+    assert.equal(ok(await admin.rpc('pos_drawer_status')).rate, null);
+    await opening.getByRole('link', { name: 'tipo de cambio' }).click();
+    await page.getByRole('button', { name: 'Editar tipo de cambio' }).click();
+    await page.getByLabel('Tipo de cambio guardado MXN por USD').fill('20');
+    await page.getByRole('button', { name: 'Guardar', exact: true }).click();
+    await page.getByText('1 USD = 20 MXN', { exact: true }).waitFor();
+    await page.getByRole('link', { name: 'Volver a caja' }).click();
+    await opening.getByRole('spinbutton', { name: 'Piezas de 100 pesos' }).fill('3');
+    await opening.getByLabel('Dólares iniciales').fill('1');
+    await opening.getByText('$320.00', { exact: true }).waitFor();
     await opening.getByRole('button', { name: 'Abrir caja', exact: true }).click();
     await opening.waitFor({ state: 'hidden' });
-    assert.equal(ok(await admin.rpc('pos_drawer_status')).rate, null);
-    console.log('PASS: primera apertura real con $300 MXN y sin configurar dólares.');
+    assert.equal(ok(await admin.rpc('pos_drawer_status')).rate, 20);
+    console.log('PASS: primera apertura con $300 MXN y $1 USD al tipo de cambio guardado.');
     await page.goto(`${base}/admin/productos`);
     await page.getByText('Importar formulario de smoothies', { exact: true }).click();
     const importFile = { name: 'menu-smoothies.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(form)) };
@@ -310,12 +320,24 @@ try {
     await page.getByRole('button', { name: 'Cobrar', exact: true }).click();
     await page.getByRole('group', { name: 'Billetes recibidos' }).getByRole('button', { name: '$100', exact: true }).click();
     await page.getByText('$10.50', { exact: true }).waitFor();
+    await page.getByRole('button', { name: 'MXN + USD', exact: true }).click();
+    await page.getByRole('button', { name: 'Recibir $5 USD', exact: true }).click();
+    assert.equal(await page.getByLabel('Recibido MXN').inputValue(), '');
+    assert.equal(await page.getByLabel('Recibido USD').inputValue(), '5');
+    await page.getByText('$10.50', { exact: true }).waitFor();
+    await page.getByLabel('Recibido MXN').fill('40');
+    await page.getByLabel('Recibido USD').fill('3');
+    await page.getByText('$10.50', { exact: true }).waitFor();
     const savedSale = page.waitForResponse(response => response.url().endsWith('/rpc/pos_checkout'));
     await page.getByRole('button', { name: 'Confirmar pago' }).click();
     const saleReply = await savedSale;
     assert.equal(saleReply.status(), 200, await saleReply.text());
     const sale = await saleReply.json();
     assert.equal(sale.pager_number, null);
+    assert.equal(sale.payment_method, 'mixto');
+    assert.equal(sale.tender_mxn, 40);
+    assert.equal(sale.tender_usd, 3);
+    assert.equal(sale.exchange_rate, 20);
     assert.equal(sale.change_mxn, 10.5);
     await page.getByText(`Pedido #${sale.ticket_number}`).waitFor();
     if (audit) {
@@ -341,9 +363,9 @@ try {
       await closing.getByLabel('Importe del gasto').fill('9.50');
       await closing.getByRole('button', { name: 'Registrar gasto' }).click();
       await closing.getByText('Vasos de prueba', { exact: true }).waitFor();
-      assert.equal(await closing.getByLabel('Dólares finales').count(), 0);
       await closing.getByLabel('Piezas de 100 pesos al cierre').fill('3');
-      await closing.getByLabel('Piezas de 20 pesos al cierre').fill('4');
+      await closing.getByLabel('Piezas de 20 pesos al cierre').fill('1');
+      await closing.getByLabel('Dólares finales').fill('4');
       await closing.getByRole('checkbox', { name: /Terminé de contar/ }).check();
       assert.ok(await closing.getByText('Caja Cuadrada').isVisible());
       const closeResponse = page.waitForResponse(response => response.url().endsWith('/rpc/pos_close_shift'));
@@ -355,7 +377,7 @@ try {
       await page.goto(`${base}/admin/cortes`);
       await page.getByText('No hay un turno abierto', { exact: true }).waitFor();
       assert.equal((await stack.db.query('select count(*)::int as n from public.shifts')).rows[0].n, 1);
-      console.log('PASS: gasto, conteo de $380 MXN, cierre e historial de turno.');
+      console.log('PASS: venta mixta, cambio en pesos, gasto y cierre cuadrado con $320 MXN y $4 USD.');
       await page.goto(`${base}/admin/respaldos`);
       const createBackup = page.getByRole('button', { name: 'Crear respaldo' });
       const backupResponse = page.waitForResponse(response => response.url().endsWith('/api/backups') && response.request().headers()['x-pos-backup'] === '1');
@@ -421,7 +443,8 @@ try {
         assert.equal(sha256(Buffer.from(await restoredPhoto.arrayBuffer())),sha256(photo));
         assert.deepEqual(ok(await recovered.rpc('pos_smoothies_opening_plan')).map(row => row.counted),[2.375,0]);
         assert.equal((await target.db.query('select count(*)::int as n from cafe_private.smoothies_recipe_trials')).rows[0].n, 2);
-        assert.equal((await target.db.query('select count(*)::int as n from public.orders')).rows[0].n, 1);
+        assert.deepEqual((await target.db.query('select tender_mxn::float8, tender_usd::float8, exchange_rate::float8, change_mxn::float8 from public.orders')).rows,
+          [{ tender_mxn: 40, tender_usd: 3, exchange_rate: 20, change_mxn: 10.5 }]);
         assert.equal((await target.db.query("select count(*)::int as n from public.cash_registers where status='closed'")).rows[0].n, 1);
       } finally { await target.cleanup(); }
       console.log('PASS: respaldo cifrado restaurado en otra base, con acceso, venta, corte, recetas, conteos, foto idéntica y dos impresiones registradas.');
