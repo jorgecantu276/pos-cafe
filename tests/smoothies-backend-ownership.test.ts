@@ -6,7 +6,7 @@ import { mkdtemp, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 
-test('actual PS5.1 first-install guard refuses unlabelled or foreign exact-name volumes without touching Docker', { skip: process.platform !== 'win32' }, async () => {
+test('actual PS5.1 guards verify Smoothies volume ownership and retained container readiness', { skip: process.platform !== 'win32' }, async () => {
   const directory = await mkdtemp(path.join(tmpdir(), 'smoothies-volume-ownership-'));
   const script = path.join(directory, 'verify.ps1');
   await writeFile(script, String.raw`
@@ -45,7 +45,23 @@ foreach($logical in @('db-data','db-config','photos')) {
 Assert-Refused {Assert-SmoothiesManagedVolumes -Compose (New-Compose) -Instance $instance -ExistingNames @('pos-smoothies_db-data') -Inspect {throw 'Engine inspection failed'}}
 $badConfig=New-Compose;$badConfig.volumes.'db-data'.labels.'mx.pos-smoothies.instance'='foreign'
 Assert-Refused {Assert-SmoothiesManagedVolumes -Compose $badConfig -Instance $instance -ExistingNames @() -Inspect {throw 'Must fail before inspection'}}
-'PASS fresh and retained-owned storage; all three unlabelled names and every wrong ownership label refused; engine errors fail closed'
+function New-Container($service,$running,$health,$owner=$instance) {
+    [pscustomobject]@{
+        Config=@{Labels=@{'com.docker.compose.service'=$service; 'com.docker.compose.project'='pos-smoothies'; 'mx.pos-smoothies.instance'=$owner}}
+        State=@{Running=$running; Health=$health}
+    }
+}
+$db=New-Container 'db' $true @{Status='healthy'}
+$gateway=New-Container 'gateway' $true $null
+$services=@('db','gateway')
+if (@(Get-SmoothiesPendingServices -Services $services -Instance $instance -Containers @($db,$gateway)).Count) {throw 'Healthy running services should be ready'}
+$db.State.Health.Status='starting'; $gateway.State.Running=$false
+$pending=@(Get-SmoothiesPendingServices -Services $services -Instance $instance -Containers @($db,$gateway))
+if (($pending -join ',') -cne 'db,gateway') {throw 'Both a starting and a stopped service must remain pending'}
+Assert-Refused {Get-SmoothiesPendingServices -Services $services -Instance $instance -Containers @($db)}
+Assert-Refused {Get-SmoothiesPendingServices -Services $services -Instance $instance -Containers @($db,$db)}
+Assert-Refused {Get-SmoothiesPendingServices -Services $services -Instance $instance -Containers @($db,(New-Container 'gateway' $true $null 'foreign'))}
+'PASS fresh and retained-owned storage and exact retained container readiness'
 `);
   const powershell = path.join(process.env.WINDIR!, 'System32/WindowsPowerShell/v1.0/powershell.exe');
   const result = await promisify(execFile)(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script,
