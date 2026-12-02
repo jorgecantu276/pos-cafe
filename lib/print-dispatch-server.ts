@@ -74,6 +74,10 @@ export async function handlePrintRequest(request: Request, client: SupabaseClien
     throw new AccessError('La venta no está completada. No se enviaron copias nuevas.', 409);
   }
   const order = { ...sale.data.receipt_snapshot, id: sale.data.id, ticket_number: sale.data.ticket_number, status: sale.data.status } as SavedOrder;
+  if (config.smoothiesEnabledAt !== undefined && Date.parse(order.created_at) < config.smoothiesEnabledAt
+    && !journal.get(owner, order.id).length) {
+    throw new AccessError('Esta venta se guardó antes de activar la impresora Bluetooth.', 409);
+  }
   let issuer;
   try { issuer = readReceiptIssuer(); }
   catch { /* The customer job is visibly withheld; a fiscal-config error must not stop barista instructions. */ }
@@ -81,7 +85,8 @@ export async function handlePrintRequest(request: Request, client: SupabaseClien
   // intent. Payment must also establish that original preparation in this journal.
   const phoneSale=typeof sale.data.receipt_snapshot?.phone_order_id==='string';
   if(phoneSale&&input.audience!==undefined&&input.audience!=='customer')throw new AccessError('La preparación del pedido está en su comanda por teléfono.',409);
-  journal.ensure(owner, order, config.queues, { issuer },phoneSale?'customer':undefined);
+  const customerOnly = phoneSale || Boolean(config.smoothiesReceiptPort);
+  journal.ensure(owner, order, config.queues, { issuer }, customerOnly ? 'customer' : undefined);
   const preparation=phoneSale&&!recovery?await readPhonePreparation(client,order.phone_order_id!,request.signal):null;
   if(preparation){
     if(preparation.status!=='paid'||preparation.paid_order_id!==order.id||preparation.paid_sale_status!=='completed')throw new AccessError('No se pudo confirmar el pedido pagado antes de imprimir.',409);
@@ -91,7 +96,7 @@ export async function handlePrintRequest(request: Request, client: SupabaseClien
     try { journal.authorizeRecovery({ requestId: input.requestId,actor: user.id,owner,orderId: input.orderId,audience: input.audience,action:input.action,reason:input.reason.trim() }); }
     catch (error) { throw new AccessError(error instanceof Error ? error.message : 'No se pudo resolver esta copia.',409); }
   }
-  const [jobs]=await Promise.all([journal.dispatch(owner, order.id, phoneSale?'customer':input.audience, async () => {
+  const [jobs]=await Promise.all([journal.dispatch(owner, order.id, customerOnly && !input.audience ? 'customer' : input.audience, async () => {
     const guardSignal = AbortSignal.any([request.signal, AbortSignal.timeout(12_000)]);
     const current = await withDeadline(() => client.from('orders').select('status,cashier_id').eq('id', order.id).abortSignal(guardSignal).single(), { signal: guardSignal });
     if (current.error || !current.data || current.data.cashier_id !== owner)

@@ -58,3 +58,9 @@ Consulta la [configuración LAN y aceptación](smoothies-lan.md). El instalador 
 Con los dos equipos en la red del local, desconecta la salida del router a internet sin apagar su Wi‑Fi. **Desde el iPad**, selecciona una bebida y sus extras, cobra en efectivo y comprueba el cambio y el folio guardado en la PC. Desconecta/reconecta el iPad y reabre la sesión: debe permanecer una sola venta y conservarse el inventario y el recetario. Prueba también el arranque después de reiniciar Windows. El pago con tarjeta se registra después de aprobarlo en la terminal.
 
 La integración pertenece al candidato revisado. La aceptación en la PC y el iPad del negocio sigue pendiente; los ensayos sintéticos no la sustituyen.
+
+## Ticket Bluetooth de 58 mm
+
+Empareja la impresora en Windows y confirma con una prueba en papel cuál es su puerto COM saliente. En la carpeta privada de datos de POS Smoothies crea `impresora-bluetooth.txt` con el puerto en una línea, por ejemplo `COM4`. Cierra y vuelve a abrir el POS para aplicar el ajuste.
+
+Desde Safari, cobra una venta de prueba y comprueba el folio en papel. **Impresión → Ticket del cliente** muestra el estado del envío. Si el estado indica que la salida está por comprobar, revisa el papel antes de solicitar otra copia.

@@ -7,9 +7,9 @@ import { randomUUID } from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { SavedOrder } from '../lib/checkout';
 import { PrintJournal, type PrintAdapter } from '../lib/print-journal-server';
-import { saleDocuments, rememberSalePrint, pendingSalePrints, forgetSalePrint, type PrintAudience } from '../lib/sale-printing';
+import { customerSaleDocument, saleDocuments, rememberSalePrint, pendingSalePrints, forgetSalePrint, type PrintAudience } from '../lib/sale-printing';
 import { handlePrintRequest, requireLocalPrintRequest } from '../lib/print-dispatch-server';
-import { printConfig, printerAdapter } from '../lib/windows-print-server';
+import { bluetoothReceiptBytes, printConfig, printerAdapter } from '../lib/windows-print-server';
 import { readReceiptIssuer } from '../lib/receipt-issuer-server';
 
 const queues = { customer: 'POS80 Printer', barista: 'Y813BT Sticker' };
@@ -22,6 +22,22 @@ function scratch() { return mkdtempSync(path.join(tmpdir(), 'pos-print-test-'));
 const remove = (directory: string) => rmSync(directory, { recursive: true, force: true });
 const testIssuer = { legalName:'EMISOR FICTICIO DE PRUEBA', rfc:'AAA010101AAA', taxRegime:'601 - General de Ley Personas Morales',
   establishmentAddress:'DOMICILIO FICTICIO DE PRUEBA',postalCode:'87380',city:'H. Matamoros, Tamaulipas' };
+
+test('Smoothies Bluetooth receipts fit 32 columns and have no fiscal placeholders or embedded commands', () => {
+  const document = customerSaleDocument(sale(), {}, { id: 'smoothies', title: 'POS Smoothies', ticketPrefix: 'POS' });
+  const bytes = bluetoothReceiptBytes({ ...document, sections: [...document.sections, ['Nota \u001b @']] });
+  assert.equal(document.nonFiscal, true);
+  assert.deepEqual([...bytes.subarray(0, 2)], [27, 64]);
+  const body = bytes.subarray(2).toString('ascii');
+  assert.doesNotMatch(body, /\[RFC|\u001b/);
+  assert.match(body, /COMPROBANTE NO FISCAL/);
+  assert.match(body, /TOTAL: \$220\.00 MXN/);
+  assert.ok(body.split('\n').every(line => line.length <= 32));
+  const env = { POS_PRINT_MODE: 'windows', POS_PRINT_DATA_DIR: tmpdir(), POS_PRINT_SMOOTHIES_RECEIPT_PORT: 'COM4',
+    POS_PRINT_SMOOTHIES_ENABLED_AT: '2026-10-30T16:19:00Z' };
+  assert.equal(printConfig({ ...env, NEXT_PUBLIC_POS_PROFILE: 'smoothies' }).queues.customer, 'COM4');
+  assert.throws(() => printConfig({ ...env, NEXT_PUBLIC_POS_PROFILE: 'cafe' }), /Bluetooth/);
+});
 
 test('a Windows UTF-8 BOM does not withhold an otherwise valid local issuer profile', () => {
   const directory=scratch(),file=path.join(directory,'issuer.json');
@@ -238,6 +254,46 @@ test('mock adapter writes only synthetic spool data and preserves unknown outcom
   assert.throws(() => printConfig({}), /impresión local no está configurada/);
   assert.throws(() => printConfig({ POS_PRINT_MODE: 'mock', POS_PRINT_DATA_DIR: '\\\\server\\share\\print-journal' }), /disco local/);
   assert.throws(() => printConfig({ POS_PRINT_MODE: 'mock', POS_PRINT_DATA_DIR: directory, POS_PRINT_CUSTOMER_QUEUE: 'same', POS_PRINT_BARISTA_QUEUE: 'same' }), /impresora distinta/);
+});
+
+test('the iPad HTTPS print request sends one customer copy to the configured Bluetooth port', async () => {
+  const directory = scratch(), order = sale();
+  const sent: string[] = [];
+  const journal = new PrintJournal(path.join(directory, 'windows-jobs.sqlite'), { async prepare(job) {
+    return { async submit() { sent.push(job.queue); }, dispose() {} };
+  } });
+  const client = {
+    auth: { getUser: async () => ({ data: { user: { id: 'cashier' } }, error: null }) },
+    from(table: string) {
+      const query = { select: () => query, eq: () => query, abortSignal: () => query,
+        single: async () => ({ error: null, data: table === 'profiles'
+          ? { role: 'cashier', is_active: true }
+          : { id: order.id, ticket_number: order.ticket_number, status: order.status, cashier_id: 'cashier', receipt_snapshot: order } }) };
+      return query;
+    },
+  } as unknown as SupabaseClient;
+  const previous = { POS_LAN_MODE: process.env.POS_LAN_MODE, POS_PUBLIC_ORIGIN: process.env.POS_PUBLIC_ORIGIN };
+  const origin = 'https://192.168.100.17:3443';
+  const config = printConfig({ POS_PRINT_MODE: 'windows', POS_PRINT_DATA_DIR: directory, NEXT_PUBLIC_POS_PROFILE: 'smoothies',
+    POS_PRINT_SMOOTHIES_RECEIPT_PORT: 'COM4', POS_PRINT_SMOOTHIES_ENABLED_AT: '2026-10-30T16:19:00Z' });
+  const request = () => new Request('http://127.0.0.1:3180/api/printing', { method: 'POST',
+    headers: { Host: new URL(origin).host, Origin: origin, 'X-Pos-Print': '1' }, body: JSON.stringify({ orderId: order.id }) });
+  try {
+    Object.assign(process.env, { POS_LAN_MODE: '1', POS_PUBLIC_ORIGIN: origin });
+    await assert.rejects(handlePrintRequest(request(), client, journal, { ...config, smoothiesEnabledAt: Date.parse('2026-10-30T16:21:00Z') }), /antes de activar/);
+    const result = await handlePrintRequest(request(), client, journal, config);
+    assert.equal('expectedCopies' in result && result.expectedCopies, 1);
+    await handlePrintRequest(request(), client, journal, config);
+    assert.deepEqual(sent, ['COM4']);
+    assert.deepEqual(journal.get('cashier', order.id).map(job => [job.audience, job.state]), [['customer', 'submitted']]);
+  } finally {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    journal.close();
+    remove(directory);
+  }
 });
 
 test('actual API accepts only own completed server snapshot; read/retry never invokes a charge RPC', async () => {

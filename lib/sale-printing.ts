@@ -26,6 +26,7 @@ export interface SalePrintDocument {
   referenceLabels?: { folio: string; cup: string; service: string; date: string; time: string }[];
   receiptBranding?: { version: number; qrUrl: string; qrRows: string[] };
   issuerComplete?: boolean; testOnly?: boolean;
+  nonFiscal?: boolean;
 }
 export interface SalePrintJob {
   orderId: string; ticket: string; audience: PrintAudience; queue: string;
@@ -72,13 +73,15 @@ export function customerSaleDocument(order: SavedOrder, options: ReceiptOptions 
     add(`CONTROL: ${order.pager_number}`, 'receipt-heading');
   }
   add(text(order.order_type)); add('', 'separator');
-  add('CANT.      P.UNITARIO        IMPORTE');
+  add(profile.id === 'smoothies' ? 'CANT.    P.UNITARIO      IMPORTE' : 'CANT.      P.UNITARIO        IMPORTE');
   add('', 'separator');
   let grossCents = 0;
   for (const item of order.items) {
     const lineCents = Math.round(item.product.price * 100) * item.quantity; grossCents += lineCents;
     add(text(item.product.name));
-    add(`${String(item.quantity).padEnd(5)}${('$' + item.product.price.toFixed(2)).padStart(13)}${('$' + (lineCents / 100).toFixed(2)).padStart(17)}`);
+    const unitPrice = '$' + item.product.price.toFixed(2);
+    const lineTotal = '$' + (lineCents / 100).toFixed(2);
+    add(`${String(item.quantity).padEnd(5)}${unitPrice.padStart(13)}${lineTotal.padStart(profile.id === 'smoothies' ? 14 : 17)}`);
     for (const extra of item.product.displayExtras ?? []) add(`  + ${text(extra.name)} (incl.)`);
     if (item.product.note) add(`  ${text(item.product.note)}`);
   }
@@ -100,6 +103,8 @@ export function customerSaleDocument(order: SavedOrder, options: ReceiptOptions 
     add(`RFC: ${text(issuer.rfc)}`, 'issuer');
     add(`Régimen: ${text(issuer.taxRegime)}`, 'issuer'); add(text(issuer.establishmentAddress), 'issuer');
     add(`${text(issuer.city)} · C.P. ${text(issuer.postalCode)}`, 'issuer');
+  } else if (profile.id === 'smoothies') {
+    add('COMPROBANTE NO FISCAL', 'heading');
   } else {
     add('RFC: [RFC DEL EMISOR]', 'issuer');
     add('Régimen: [RÉGIMEN FISCAL]', 'issuer'); add('[DOMICILIO DEL ESTABLECIMIENTO]', 'issuer');
@@ -111,7 +116,7 @@ export function customerSaleDocument(order: SavedOrder, options: ReceiptOptions 
     add('Para el postre y una sonrisa,', 'quote'); add('siempre hay espacio.', 'quote');
     add('@_carinitomio', 'social');
   }
-  return { title: `${profile.ticketPrefix} #${ticket} CLIENTE`, sections: [receipt], styles: [receiptStyles], ...(profile.id === 'cafe' ? { receiptBranding } : {}), issuerComplete, testOnly: options.testOnly === true };
+  return { title: `${profile.ticketPrefix} #${ticket} CLIENTE`, sections: [receipt], styles: [receiptStyles], ...(profile.id === 'cafe' ? { receiptBranding } : {}), ...(profile.id === 'smoothies' && !issuerComplete ? { nonFiscal: true } : {}), issuerComplete, testOnly: options.testOnly === true };
 }
 
 export function saleDocuments(order: SavedOrder, options: ReceiptOptions = {}): SalePrintDocuments {
