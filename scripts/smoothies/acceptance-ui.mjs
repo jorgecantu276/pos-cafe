@@ -150,7 +150,7 @@ try {
   if (audit) {
     const opening = page.getByRole('dialog', { name: 'Abrir caja' });
     await opening.waitFor();
-    assert.equal(await opening.getByLabel('Dólares iniciales').count(), 0);
+    assert.equal(await opening.getByLabel('Dólares iniciales', { exact: true }).count(), 0);
     assert.equal(ok(await admin.rpc('pos_drawer_status')).rate, null);
     await opening.getByRole('link', { name: 'tipo de cambio' }).click();
     await page.getByRole('button', { name: 'Editar tipo de cambio' }).click();
@@ -159,7 +159,7 @@ try {
     await page.getByText('1 USD = 20 MXN', { exact: true }).waitFor();
     await page.getByRole('link', { name: 'Volver a caja' }).click();
     await opening.getByRole('spinbutton', { name: 'Piezas de 100 pesos' }).fill('3');
-    await opening.getByLabel('Dólares iniciales').fill('1');
+    await opening.getByLabel('Dólares iniciales', { exact: true }).fill('1');
     await opening.getByText('$320.00', { exact: true }).waitFor();
     await opening.getByRole('button', { name: 'Abrir caja', exact: true }).click();
     await opening.waitFor({ state: 'hidden' });
