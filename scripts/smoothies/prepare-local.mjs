@@ -78,7 +78,7 @@ export async function prepareLocal({ api, database, anon, service, password, api
     }
     let users;
     if (!marker) {
-      if (!restoreOnly) assert.ok(password?.length >= 12, 'Indica una contraseña de al menos 12 caracteres para la primera instalación.');
+      if (!restoreOnly) assert.ok(password?.length >= 6, 'Indica una contraseña de al menos 6 caracteres para la primera instalación.');
       assert.ok(!profile && !orders && !legacy && storage, 'Se necesita un Supabase local nuevo con Storage activo.');
       const [{ empty }] = (await db.query("select not exists (select from pg_tables where schemaname='public') as empty")).rows;
       assert.equal(empty, true, 'La base ya contiene datos. Usa una instancia dedicada a smoothies.');

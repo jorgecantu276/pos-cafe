@@ -24,7 +24,8 @@ await mkdir(evidenceDirectory, { recursive: true });
 const scratch = await mkdtemp(path.join(work, 'smoothies-acceptance-'));
 const packageRoot = path.join(scratch, 'extracted');
 const fixture = path.join(scratch, 'installed');
-const secret = randomBytes(24).toString('base64url');
+const secret = randomBytes(4).toString('base64url');
+assert.equal(secret.length, 6, 'Exercise the first-install password minimum.');
 const env = { ...process.env, SMOOTHIES_ADMIN_PASSWORD: secret, POS_TEST_PORTABLE_HOME: fixture,
   POS_ACCEPTANCE_ARTIFACTS: evidenceDirectory };
 const lan = process.env.POS_TEST_LAN_ORIGIN ? lanOrigin(process.env.POS_TEST_LAN_ORIGIN) : null;

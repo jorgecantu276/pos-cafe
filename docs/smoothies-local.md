@@ -7,7 +7,7 @@ El POS, las ventas, el recetario y las fotos del catálogo quedan en la PC de ca
 ## Preparar la caja local
 
 1. En una PC Windows x64 instala [Docker Desktop](https://docs.docker.com/desktop/setup/install/windows-install/) con el motor Linux de WSL 2. Abre Docker Desktop una vez con la cuenta de Windows de caja y completa su inicio. Ten internet para este paso y para la primera descarga de las imágenes.
-2. Descomprime el paquete y abre **Instalar POS Smoothies.cmd**. Cuando te lo pida, crea una contraseña para el usuario `admin` de al menos 12 caracteres. Conserva esa contraseña.
+2. Descomprime el paquete y abre **Instalar POS Smoothies.cmd**. Cuando te lo pida, crea una contraseña para el usuario `admin` de al menos 6 caracteres. Conserva esa contraseña.
 3. Abre **POS Smoothies** desde el escritorio. El acceso directo inicia Docker, reanuda la base local y abre el navegador. La versión instalada incluye su propio Node y la aplicación compilada. El instalador genera la configuración de Supabase, las claves y las rutas de respaldo.
 
 ## Abrir la caja a diario

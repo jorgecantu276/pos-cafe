@@ -192,11 +192,11 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'No se pudo comprobar la base local.' }
     $passwordInSettings = & $node @envArgs -p 'Boolean(process.env.SMOOTHIES_ADMIN_PASSWORD)'
     if ($needAdmin -eq 'yes' -and $passwordInSettings -ne 'true') {
-        $password = Read-Host 'Crea la contrasena de admin (12 caracteres o mas)' -AsSecureString
+        $password = Read-Host 'Crea la contrasena de admin (6 caracteres o mas)' -AsSecureString
         $secret = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($password)
         try {
             $env:SMOOTHIES_ADMIN_PASSWORD = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($secret)
-            if ($env:SMOOTHIES_ADMIN_PASSWORD.Length -lt 12) { throw 'La contrasena debe tener al menos 12 caracteres. Ejecuta de nuevo el instalador.' }
+            if ($env:SMOOTHIES_ADMIN_PASSWORD.Length -lt 6) { throw 'La contrasena debe tener al menos 6 caracteres. Ejecuta de nuevo el instalador.' }
         } finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($secret) }
     }
     try { Invoke-Checked $node ($envArgs + @($prepare)) 'No se pudo preparar el POS. Si el intento ya creo tu cuenta, usa la misma contrasena.' }
