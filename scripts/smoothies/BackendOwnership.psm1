@@ -28,4 +28,21 @@ function Assert-SmoothiesManagedVolumes {
         }
     }
 }
-Export-ModuleMember -Function Assert-SmoothiesManagedVolumes
+function Get-SmoothiesPendingServices {
+    param([string[]]$Services, [string]$Instance, $Containers)
+
+    $observed = @{}
+    foreach ($container in $Containers) {
+        $labels = $container.Config.Labels
+        $service = $labels.'com.docker.compose.service'
+        if ($Services -cnotcontains $service -or $observed.ContainsKey($service) -or
+            $labels.'com.docker.compose.project' -cne 'pos-smoothies' -or $labels.'mx.pos-smoothies.instance' -cne $Instance) {
+            throw 'Los contenedores de la base no corresponden a esta instalacion.'
+        }
+        $observed[$service] = $container.State.Running -and (!$container.State.Health -or $container.State.Health.Status -ceq 'healthy')
+    }
+    if ($observed.Count -ne $Services.Count) { throw 'Faltan contenedores de la base instalada.' }
+    $Services | Where-Object { !$observed[$_] }
+}
+
+Export-ModuleMember -Function Assert-SmoothiesManagedVolumes, Get-SmoothiesPendingServices

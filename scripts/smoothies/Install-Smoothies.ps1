@@ -159,7 +159,27 @@ try {
         @($services | Where-Object { $_.network_mode -eq 'host' }).Count -gt 0) {
         throw 'El POS requiere que la API y PostgreSQL escuchen solo en la PC de caja.'
     }
-    if ($previous -or ($managed -eq '1' -and $projectContainers.Count -eq $services.Count)) {
+    if ($managed -eq '1' -and ($previous -or $projectContainers.Count -eq $services.Count)) {
+        $serviceNames = @($compose.services.PSObject.Properties.Name)
+        if ($projectContainers.Count -ne $serviceNames.Count) { throw 'Faltan contenedores de la base instalada.' }
+        # Some Compose versions support start but have no start --wait flags.
+        # Identify the existing containers first, then start only if needed.
+        $startRequested = $false
+        $deadline = [Diagnostics.Stopwatch]::StartNew()
+        do {
+            $containerJson = & $docker.Source container inspect @projectContainers
+            if ($LASTEXITCODE -ne 0) { throw 'Docker no pudo comprobar los contenedores de la base instalada.' }
+            $containers = ($containerJson -join "`n") | ConvertFrom-Json
+            $pending = @(Get-SmoothiesPendingServices -Services $serviceNames -Instance $instance -Containers $containers)
+            if (!$pending.Count) { break }
+            if (!$startRequested) {
+                Invoke-Checked $docker.Source ($composeArgs + @('start')) 'No se pudo reanudar la base instalada.'
+                $startRequested = $true
+            }
+            Start-Sleep -Seconds 1
+        } while ($deadline.Elapsed.TotalSeconds -lt 180)
+        if ($pending.Count) { throw ('No se pudo reanudar la base instalada. Servicios pendientes: ' + ($pending -join ', ')) }
+    } elseif ($previous) {
         Invoke-Checked $docker.Source ($composeArgs + @('start','--wait','--wait-timeout','180')) 'No se pudo reanudar la base instalada.'
     } else {
         Write-Host 'Preparando la base local. La primera vez Docker puede descargar componentes.'
