@@ -9,19 +9,19 @@ import * as ts from 'typescript';
 import * as dashboard from '../lib/tv-dashboard';
 import * as loginReturn from '../lib/login-return';
 
-test('actual TV UI automatically refreshes, survives a network failure, recovers and hides data on lost access', async t => {
+test('actual TV UI keeps orders private and recovers automatically from network and access failures', async t => {
   const dom = new JSDOM('<div id="root"></div>', { url: 'http://127.0.0.1/' });
   const saved = new Map<string, PropertyDescriptor | undefined>();
   const now = new Date('2026-10-27T22:00:00Z');
   const rows: dashboard.TvOrder[] = Array.from({length:4},(_,i)=>({id:'fixture-'+i,ticket_number:1234+i,created_at:new Date(+now-[840000,540000,300000,60000][i]).toISOString(),status:'completed',receipt_snapshot:{pager_number:[12,8,21,4][i],order_type:i%2?'takeaway':'dine_in',order_note:i===2?'Entregar juntos':'',items:[{quantity:1,product:{name:'Iced coffee',category:'Bebidas'}},{quantity:i===0?2:1,product:{name:['Brownie con nieve','Cheesecake original','Cheese danish fresa','Brownie cheesecake'][i],category:'Postres',note:i===0?'Sin nuez':'',displayExtras:i===0?[{name:'Helado de vainilla'}]:[]}},...(i===1?[{quantity:2,product:{name:'Galleta de chocolate',category:'Postres'}}]:[])]}}));
-  let mode: 'ok' | 'offline' | 'denied' | 'hanging' = 'ok', calls = 0;
+  let mode: 'ok' | 'offline' | 'hanging' | 401 | 403 = 'ok', calls = 0;
   const snapshot = () => dashboard.summarizeTvOrders(rows, new Date());
   for (const [key, value] of Object.entries({ window: dom.window, document: dom.window.document,
     IS_REACT_ACT_ENVIRONMENT: true, fetch: async (url: string, options: RequestInit) => {
       assert.equal(url, '/api/tv'); assert.equal(options.cache, 'no-store'); calls++;
       if (mode === 'offline') throw new Error('Synthetic offline');
       if (mode === 'hanging') return new Promise((_, reject) => options.signal!.addEventListener('abort', () => reject(new Error('Aborted')), { once: true }));
-      return { ok: mode === 'ok', status: mode === 'denied' ? 403 : 200, json: async () => snapshot() };
+      return { ok: mode === 'ok', status: mode === 'ok' ? 200 : mode, json: async () => snapshot() };
     } })) {
     saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
     Object.defineProperty(globalThis, key, { configurable: true, value });
@@ -71,13 +71,28 @@ test('actual TV UI automatically refreshes, survives a network failure, recovers
     mode = 'offline';
     await act(async () => t.mock.timers.tick(60_000));
     assert.doesNotMatch(text(), /#1234/, 'expired order disappears without refresh or successful fetch');
-    mode = 'denied';
     await act(async () => t.mock.timers.tick(5_000));
-    assert.match(text(), /Acceso requerido/); assert.doesNotMatch(text(), /#1234/);
-    assert.equal(dom.window.document.querySelector('a[href^="/login"]')?.getAttribute('href'), loginReturn.TV_LOGIN_URL);
-    const deniedCalls = calls;
-    await act(async () => t.mock.timers.tick(60_000));
-    assert.equal(calls, deniedCalls, 'stop polling after access is denied');
+    assert.match(text(), /#1237/, 'an unexpired order remains visible during the outage');
+    for (const denial of [401, 403] as const) {
+      mode = denial;
+      await act(async () => t.mock.timers.tick(5_000));
+      assert.match(text(), /Acceso requerido/);
+      assert.doesNotMatch(text(), /#1237/, 'access loss clears an unexpired order');
+      assert.equal(dom.window.document.querySelector('a[href^="/login"]')?.getAttribute('href'), loginReturn.TV_LOGIN_URL);
+      const deniedCalls: number = calls;
+      await act(async () => t.mock.timers.tick(5_000));
+      assert.equal(calls, deniedCalls + 1, 'keep polling after access is denied');
+      mode = 'offline';
+      await act(async () => t.mock.timers.tick(5_000));
+      assert.match(text(), /Inicia sesión con una cuenta de administrador/);
+      assert.doesNotMatch(text(), /#1237/, 'a later network failure does not restore hidden orders');
+      mode = 'ok';
+      await act(async () => t.mock.timers.tick(5_000));
+      assert.match(text(), /Actualizado/);
+      assert.match(text(), /#1237/);
+      assert.doesNotMatch(text(), /Acceso requerido|Verificando acceso/);
+      assert.equal(dom.window.document.querySelector('a[href^="/login"]'), null);
+    }
   } finally {
     await act(async () => root.unmount());
     t.mock.timers.reset(); dom.window.close();

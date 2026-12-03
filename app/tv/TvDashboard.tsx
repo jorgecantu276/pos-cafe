@@ -11,11 +11,11 @@ export default function TvDashboard() {
   const [accessLost, setAccessLost] = useState(false);
 
   useEffect(() => {
-    let stopped = false, busy = false, denied = false;
+    let stopped = false, busy = false;
     let timer: ReturnType<typeof setTimeout>;
     let current: AbortController | undefined;
     const refresh = async () => {
-      if (stopped || busy || denied) return;
+      if (stopped || busy) return;
       clearTimeout(timer);
       busy = true;
       current = new AbortController();
@@ -23,20 +23,27 @@ export default function TvDashboard() {
       try {
         const response = await fetch('/api/tv', { cache: 'no-store', signal: current.signal, redirect: 'error' });
         if (response.status === 401 || response.status === 403) {
-          denied = true;
-          if (!stopped) { setSnapshot(null); setAccessLost(true); setFailure('Inicia sesión con una cuenta de administrador para ver las órdenes.'); }
+          if (!stopped) {
+            setSnapshot(null);
+            setAccessLost(true);
+          }
           return;
         }
         if (!response.ok) throw new Error('No se pudo actualizar');
         const next = await response.json() as TvSnapshot;
         if (!next || !Number.isFinite(Date.parse(next.capturedAt)) || !Array.isArray(next.orders)) throw new Error('Respuesta inválida');
-        if (!stopped) { setSnapshot(next); setFailure(null); setNow(new Date()); }
+        if (!stopped) {
+          setSnapshot(next);
+          setAccessLost(false);
+          setFailure(null);
+          setNow(new Date());
+        }
       } catch {
         if (!stopped) setFailure('No se pudieron cargar las órdenes. Se intentará de nuevo.');
       } finally {
         clearTimeout(timeout);
         busy = false;
-        if (!stopped && !denied) timer = setTimeout(() => void refresh(), TV_REFRESH_MS);
+        if (!stopped) timer = setTimeout(() => void refresh(), TV_REFRESH_MS);
       }
     };
     const wake = () => { if (!document.hidden) void refresh(); };
