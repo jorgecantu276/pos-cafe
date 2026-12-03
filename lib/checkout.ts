@@ -11,6 +11,7 @@ export interface CheckoutPayload {
   payment_method: string;
   tender_mxn: number;
   tender_usd: number;
+  expected_exchange_rate?: number;
   customer_id: string | null;
   order_type: string;
   order_note: string;

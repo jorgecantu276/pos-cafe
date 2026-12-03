@@ -36,13 +36,17 @@ Los registros de soporte estan en `%LOCALAPPDATA%\POS Smoothies\diagnostico\actu
 
 En **Catálogo → Importar formulario de smoothies**, abre `menu-smoothies.json`, el archivo que se obtiene en **Revisar → Compartir mis datos**. Revisa los productos, sus extras y el tipo de cada extra. Confirma con el formulario completo. Las presentaciones y los extras importados conservan sus identificadores al corregir el formulario. Si dejas de incluir un producto o extra que habías importado, queda inactivo. Reenviar el mismo contenido ya aplicado no lo vuelve a cargar ni restaura una versión anterior.
 
+## Cobrar en pesos y dólares
+
+En **Cobrar**, elige **MXN**, **USD** o **MXN + USD**. La diferencia y el cambio aparecen en MXN. El administrador puede guardar el tipo de cambio desde **Administración → Caja**, incluso con el turno abierto. Los cobros nuevos usan el valor guardado y cada ticket conserva su propio tipo de cambio. El arqueo usa una tasa estable en el turno para contar el efectivo.
+
 En **Catálogo → Conteo de apertura**, pulsa **Contar** en cada insumo y registra la cantidad física antes de abrir. Usa `0` cuando hayas confirmado que no hay existencias. La cifra prevista sigue visible como referencia. Si corriges la unidad en el formulario, vuelve a contar ese insumo en la nueva unidad.
 
 En **Catálogo → Extras**, usa **Nuevo extra** o **Editar**, marca los productos en los que lo ofrecerás y guarda. Puedes asignar un extra a un producto inactivo antes de publicarlo. Cuando importas un formulario corregido, las asignaciones de los extras que trae se actualizan con esa versión.
 
 En **Catálogo → Especial de la semana**, elige un smoothie activo y guarda. La tarjeta aparece arriba del menú de caja y abre la preparación. Para rotar el especial, elige otro producto o selecciona **Sin especial**. El vaso toma un color según el nombre del smoothie y la preparación muestra los extras asignados a ese producto.
 
-Abre **Recetario** desde caja y guarda la primera prueba. **Hacer otra prueba** copia los ingredientes y la preparación anterior para que puedas ajustar cantidades. **Llevar al menú → Crear borrador** lleva el nombre y el precio a **Catálogo → Inactivos**. Desde allí puedes revisar la ficha, editarla y activarla. Las pruebas y notas quedan en el recetario.
+Abre **Recetario** para guardar ingredientes, cantidades, preparación y notas. **Hacer otra prueba** copia la versión anterior para ajustarla sin perder el historial.
 
 Si no se confirma un guardado, usa **Revisar prueba pendiente**, incluso después
 de cerrar y volver a abrir la página. Ese paso comprueba la misma prueba; no

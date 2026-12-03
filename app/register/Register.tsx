@@ -309,7 +309,7 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
     if (data.shift) {
       const shift = data.shift;
       setRegisterId(shift.id); setShiftStartTime(shift.opened_at); setStartingCash(Number(shift.initial_balance));
-      setExchangeRate(String(shift.exchange_rate));
+      setExchangeRate(String(data.summary!.exchange_rate));
       setExpenses(data.summary!.expenses); setCashSales(data.summary!.cash_sales);
       setShowApertura(false);
     } else { setRegisterId(''); setExpenses([]); setCashSales(0); setExchangeRate(data.drawer.rate ? String(data.drawer.rate) : smoothies ? '1' : ''); setShowApertura(true); }
@@ -424,9 +424,10 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
     if (items.length) { alert('Termina o vacía la orden actual antes de cerrar o entregar la caja.'); return; }
     const owner = draftOwner.current;
     try {
-      const summary = await loadShiftSummary(supabase, registerId);
+      const [summary, currentDrawer] = await Promise.all([loadShiftSummary(supabase, registerId), smoothies ? loadDrawerStatus(supabase) : null]);
       if (draftOwner.current !== owner || summary.status !== 'open') return;
       if (localStorage.getItem(expenseRequestKey(owner))) throw new Error('Hay un gasto sin confirmar. Compruébalo antes de agregar otro.');
+      if (currentDrawer) { setDrawer(currentDrawer); setExchangeRate(String(summary.exchange_rate)); }
       shiftSummary.current = summary; setExpenses(summary.expenses); setCashSales(summary.cash_sales);
       setCloseAction(action); setHandoffTarget(''); setCountConfirmed(false);
       setBreakdown(DENOMINATIONS.reduce((acc, den) => ({ ...acc, [den]: 0 }), {})); setDollarsInBox('');
@@ -510,6 +511,12 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
         if (handoffConfirmed) await handleLogout();
       } else {
         shiftSummary.current = summary;
+        if (smoothies) {
+          const status = await loadDrawerStatus(supabase);
+          if (draftOwner.current !== owner) return;
+          setDrawer(status);
+          setExchangeRate(String(summary.exchange_rate));
+        }
         setExpenses(summary.expenses);
         setCashSales(summary.cash_sales);
         setCountConfirmed(false);
@@ -755,7 +762,7 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
     if (appearance === 'prototype' && !selected && step.exclusive) setCustomizationStep(Math.min(customizationStep + 1, lastStepIndex));
   };
 
-  const handleOpenCheckout = () => {
+  const handleOpenCheckout = async () => {
     for (const product of products) {
       const quantity = items.filter(i => i.product.id === product.id).reduce((sum,i) => sum+i.quantity,0);
       if (quantity && (!productAvailable(product) || (product.inventory?.mode === 'counted' && product.inventory.quantity !== null && quantity > product.inventory.quantity))) { alert(`Revisa las existencias de ${product.name}.`); return; }
@@ -770,6 +777,13 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
     if(phonePending||phoneBusy||phoneError){alert('Comprueba el pedido sin confirmar antes de continuar.');return;}
     if(phoneOrder){setShowPhoneContact(true);return;}
     if (!smoothies && !validPagerNumber(pagerNumber)) { alert('Elige un control del 1 al 30 antes de cobrar.'); return; }
+    if (smoothies) {
+      try {
+        const status = await loadDrawerStatus(supabase);
+        if (status.active?.id !== registerId) throw new Error('El turno cambió. Actualiza la caja.');
+        setDrawer(status);
+      } catch (error) { alert(errorMessage(error)); return; }
+    }
     setSelectedPhoneOrder(null);
     setPaymentMethod('Efectivo');
     setAmountReceivedMXN('');
@@ -896,6 +910,7 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
             payload: checkoutPayload(orderItems, {
               register_id: registerId, expected_total: orderTotal, payment_method: paymentMethod.toLowerCase(),
               tender_mxn: cash ? parseAmount(amountReceivedMXN) : 0, tender_usd: tenderUSD,
+              ...(smoothies && tenderUSD > 0 ? { expected_exchange_rate: drawer!.rate! } : {}),
               customer_id: selectedPhoneOrder?selectedPhoneOrder.customer_id??null:customerId, order_type: selectedPhoneOrder?.snapshot.order_type??orderType, order_note: selectedPhoneOrder?.snapshot.order_note??orderNote, pager_number:selectedPhoneOrder||smoothies?null:pagerNumber,
               ...(selectedPhoneOrder?{phone_order_id:selectedPhoneOrder.id,phone_order_revision:selectedPhoneOrder.revision}:{}),
             }, !smoothies),
@@ -992,7 +1007,8 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
   }, {});
 
   // 🟢 LA MATEMÁTICA PROTEGIDA DEL CAMBIO
-  const totalReceivedCombinedMXN = receivedCashMXN(parseAmount(amountReceivedMXN),parseAmount(amountReceivedUSD),parseAmount(exchangeRate));
+  const checkoutRate = smoothies ? drawer?.rate ?? 0 : parseAmount(exchangeRate);
+  const totalReceivedCombinedMXN = receivedCashMXN(parseAmount(amountReceivedMXN),parseAmount(amountReceivedUSD),checkoutRate);
   const checkoutTotal=selectedPhoneOrder?.snapshot.total??getTotal();
   const isPaymentInsufficient = (paymentMethod === 'Efectivo' || paymentMethod === 'Mixto') && (totalReceivedCombinedMXN < checkoutTotal || !Number.isInteger(parseAmount(amountReceivedUSD)));
 
@@ -1574,7 +1590,7 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
       </div>
 
       </>}
-      {showCheckoutModal&&(appearance!=='owner'||selectedPhoneOrder)&&<PaymentView total={checkoutTotal} method={paymentMethod} mxn={amountReceivedMXN} usd={amountReceivedUSD} exchangeRate={parseAmount(exchangeRate)}
+      {showCheckoutModal&&(appearance!=='owner'||selectedPhoneOrder)&&<PaymentView total={checkoutTotal} method={paymentMethod} mxn={amountReceivedMXN} usd={amountReceivedUSD} exchangeRate={checkoutRate} isAdmin={isAdmin}
         pagerNumber={selectedPhoneOrder?null:pagerNumber} onPagerNumber={selectedPhoneOrder||smoothies?undefined:setPagerNumber} smoothies={smoothies} acceptsUSD={acceptsUSD} clipEnabled={clipEnabled} phoneOrderLabel={selectedPhoneOrder?`Pedido por teléfono #${selectedPhoneOrder.folio} · ${selectedPhoneOrder.contact_name}`:undefined}
         orderType={selectedPhoneOrder?.snapshot.order_type??orderType} note={selectedPhoneOrder?.snapshot.order_note??orderNote} busy={isProcessingCheckout} insufficient={isPaymentInsufficient} onMethod={method=>{if(method===paymentMethod)return;setPaymentMethod(method);setAmountReceivedMXN('');setAmountReceivedUSD('');}}
         onMXN={setAmountReceivedMXN} onUSD={setAmountReceivedUSD} onOrderType={selectedPhoneOrder?()=>{}:setOrderType} onNote={selectedPhoneOrder?()=>{}:setOrderNote} onConfirm={()=>void processCheckout()} onClose={()=>{setShowCheckoutModal(false);setSelectedPhoneOrder(null);}}/>}

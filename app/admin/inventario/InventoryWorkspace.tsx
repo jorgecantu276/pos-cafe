@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import { errorMessage } from '@/lib/pos-types';
+import { posProfile } from '@/lib/pos-profile';
 import { inventoryCsv, inventoryStatus, inventoryUnits, previewInventoryCsv, type InventoryChange, type InventoryCsvPreview, type InventoryItem, type InventoryMovement } from '@/lib/inventory';
 
 export function InventoryWorkspace({ items, history, disabled, onSave, onRefresh, before, onHistoryPage, hideTitle = false }: {
@@ -22,7 +23,7 @@ export function InventoryWorkspace({ items, history, disabled, onSave, onRefresh
   const download = () => {
     const blob = new Blob([inventoryCsv(items)], { type: 'text/csv;charset=utf-8' });
     const url = URL.createObjectURL(blob), anchor = document.createElement('a');
-    anchor.href = url; anchor.download = 'inventario-carinito-mio.csv'; anchor.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+    anchor.href = url; anchor.download = posProfile.id === 'smoothies' ? 'inventario-smoothies.csv' : 'inventario-carinito-mio.csv'; anchor.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
   return <>
     <header className="inventory-heading"><div>{!hideTitle && <h1>Inventario</h1>}</div><div className="inventory-buttons">

@@ -135,6 +135,27 @@ try {
     console.log('PASS: cobro desde la pantalla de caja, folio, cambio y persistencia con el navegador sin acceso a internet.');
   }
 
+  const usdOrder = { register_id: shift.id, items: [{ product_id: small.id, quantity: 1, extra_ids: [oat.id] }],
+    expected_total: 90, payment_method: 'mixto', tender_mxn: 10, tender_usd: 5,
+    order_type: 'Para Llevar', expected_exchange_rate: 18 };
+  const rateRequest = randomUUID();
+  const rateParams = { p_request: rateRequest, p_payload: { rate: 18 } };
+  ok(await api.rpc('pos_set_drawer_rate', rateParams));
+  assert.equal(ok(await api.rpc('pos_set_drawer_rate', rateParams)).rate, 18);
+  assert.equal(ok(await api.rpc('pos_drawer_status')).active.id, shift.id);
+  const staleOrder = { ...usdOrder, expected_exchange_rate: 20 };
+  assert.match((await api.rpc('pos_checkout', { p_request: randomUUID(), p_payload: staleOrder })).error?.message ?? '', /tipo de cambio cambió/i);
+  const requestId = randomUUID();
+  const paid = ok(await api.rpc('pos_checkout', { p_request: requestId, p_payload: usdOrder }));
+  assert.deepEqual([paid.exchange_rate, paid.change_mxn], [18, 10]);
+  const summary = ok(await api.rpc('pos_shift_summary', { p_register: shift.id }));
+  assert.equal(summary.exchange_rate, 20);
+  assert.equal(summary.expected_cash, 397 + (browser ? 90 : 0));
+  ok(await api.rpc('pos_set_drawer_rate', { p_request: randomUUID(), p_payload: { rate: 19 } }));
+  assert.deepEqual(ok(await api.rpc('pos_checkout', { p_request: requestId, p_payload: usdOrder })), paid);
+  assert.equal(ok(await api.rpc('pos_shift_summary', { p_register: shift.id })).expected_cash, summary.expected_cash);
+  console.log('PASS: editable USD rate, stale quote rejected, peso change and stable closing valuation.');
+
   await stack.db.query("insert into public.products(name,price,category) values('Otro',12,'Manual')");
   const collision = structuredClone(file);
   collision.menu[0].name='Cambio que debe revertirse';

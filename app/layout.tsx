@@ -8,6 +8,7 @@ import SmoothiesRuntimeGate from './SmoothiesRuntimeGate';
 export const metadata: Metadata = {
   title: posProfile.title,
   manifest: posProfile.manifest,
+  icons: posProfile.id === 'cafe' ? { icon: '/favicon.ico' } : undefined,
   appleWebApp: {
     capable: true,
     statusBarStyle: 'default',

@@ -1,9 +1,7 @@
 'use client';
 
-import Link from 'next/link';
-import { ArrowRight, BookOpen, GitCompareArrows, LockKeyhole, Plus, Search } from 'lucide-react';
+import { BookOpen, GitCompareArrows, LockKeyhole, Plus, Search } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { announceCatalogChange } from '@/lib/catalog-management';
 import { errorMessage } from '@/lib/pos-types';
 import { normalizeMenuText } from '@/lib/menu-cards';
 import { supabase } from '@/lib/supabase';
@@ -11,8 +9,7 @@ import { useResource } from '@/lib/use-resource';
 import { withDeadline } from '@/lib/request-deadline';
 import { readRecipeTrial, writeRecipeTrial, type TrialValues } from '@/lib/recipe-trial';
 
-type MenuProduct = { id: string; name: string; is_active: boolean };
-type Recipe = { id: string; name: string; product_id: string | null; trial_count: number; product?: MenuProduct };
+type Recipe = { id: string; name: string; trial_count: number };
 type Trial = { id: string; number: number; ingredients: string; method: string; changes: string; created_at: string };
 type TrialForm = { name: string; ingredients: string; method: string; changes: string };
 const blank: TrialForm = { name: '', ingredients: '', method: '', changes: '' };
@@ -61,12 +58,7 @@ function ActorRecipeBook({ actor, initialRecipe, startNew = false }: { actor: st
   const load = useCallback(async (signal: AbortSignal): Promise<Recipe[]> => {
     const { data, error } = await supabase.rpc('pos_smoothies_recipes').abortSignal(signal);
     if (error) throw new Error(error.message);
-    const rows: Recipe[] = data;
-    const ids = rows.flatMap(row => row.product_id ? [row.product_id] : []);
-    if (!ids.length) return rows;
-    const products = await supabase.from('products').select('id,name,is_active').in('id', ids).abortSignal(signal);
-    if (products.error) throw new Error(products.error.message);
-    return rows.map(row => ({ ...row, product: products.data.find(product => product.id === row.product_id) }));
+    return data;
   }, []);
   const [selected, setSelected] = useState<string | null>(null);
   const [creating, setCreating] = useState(startNew);
@@ -124,24 +116,18 @@ function ActorRecipeBook({ actor, initialRecipe, startNew = false }: { actor: st
         {!!recipes.length && <label className="recipe-search"><Search size={17} aria-hidden="true" /><input type="search" aria-label="Buscar receta" placeholder="Buscar receta" value={search} onChange={event => setSearch(event.target.value)} /></label>}
         {visibleRecipes.length ? <ul>{visibleRecipes.map(row => <li key={row.id}>
           <button type="button" aria-pressed={row.id === selected} onClick={() => open(row.id)}>
-            <strong>{row.name}</strong><span>{row.trial_count} {row.trial_count === 1 ? 'prueba' : 'pruebas'} · {recipeStage(row)}</span>
+            <strong>{row.name}</strong><span>{row.trial_count} {row.trial_count === 1 ? 'prueba' : 'pruebas'}</span>
           </button>
         </li>)}</ul> : <p>{recipes.length ? 'No hay recetas con ese nombre.' : 'Todavía no hay recetas.'}</p>}
       </aside>
       {creating || recipe ? <fieldset disabled={pending || recovering} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}><RecipeDetail key={recipe?.id ?? 'new'} recipe={recipe} onChange={updateRecipe} onEditState={trackEdit} save={save} /></fieldset> :
         <section className="recipe-book-panel recipe-book-empty"><BookOpen size={24} aria-hidden="true" />
           <h2>{recipes.length ? 'Elige una receta' : 'Empieza con una bebida'}</h2>
-          <p>Anota lo que usaste, compara tus pruebas y lleva tu bebida al menú cuando esté lista.</p>
+          <p>Anota los ingredientes, guarda tus pruebas y compara los ajustes.</p>
           {!recipes.length && <button type="button" className="admin-primary-button" disabled={pending || recovering} onClick={() => open(null)}>Crear mi primera receta</button>}
         </section>}
     </div>}
   </div>;
-}
-
-function recipeStage(recipe: Recipe) {
-  if (!recipe.product_id) return 'En pruebas';
-  if (!recipe.product) return 'Revisar producto';
-  return recipe.product.is_active ? 'Disponible en caja' : 'Fuera de venta';
 }
 
 function RecipeDetail({ recipe, onChange, onEditState, save }: {
@@ -157,7 +143,6 @@ function RecipeDetail({ recipe, onChange, onEditState, save }: {
   }, [currentRecipeId]);
   const { data: trials, loading, error, reload, setData } = useResource(load, []);
   const [form, setForm] = useState<TrialForm | null>(recipe ? null : blank);
-  const [publication, setPublication] = useState<{ name: string; price: string } | null>(null);
   const [message, setMessage] = useState('');
   const [failure, setFailure] = useState('');
   const [busy, setBusy] = useState(false);
@@ -165,7 +150,7 @@ function RecipeDetail({ recipe, onChange, onEditState, save }: {
   const lock = useRef(false);
   const latest = trials[0];
   const dirty = Boolean((form && (form.name !== (recipe?.name ?? '') || form.ingredients !== (latest?.ingredients ?? '')
-    || form.method !== (latest?.method ?? '') || form.changes)) || (publication && (publication.price || publication.name !== recipe?.name)));
+    || form.method !== (latest?.method ?? '') || form.changes)));
   useEffect(() => { onEditState(busy, dirty); }, [busy, dirty, onEditState]);
   useEffect(() => {
     if (!dirty && !busy) return;
@@ -202,53 +187,15 @@ function RecipeDetail({ recipe, onChange, onEditState, save }: {
     try {
       const { trial, pending: { recipeId } } = await save(recipe?.id, values);
       setData(previous => [trial, ...previous.filter(row => row.id !== trial.id)].sort((a, b) => b.number - a.number));
-      onChange({ ...recipe, id: recipeId, name: values.name, product_id: recipe?.product_id ?? null, trial_count: Math.max(trial.number, recipe?.trial_count ?? 0) });
+      onChange({ ...recipe, id: recipeId, name: values.name, trial_count: Math.max(trial.number, recipe?.trial_count ?? 0) });
       setForm(null);
       setMessage('Prueba guardada.');
     } catch (error) { setFailure(`No se confirmó el guardado. ${errorMessage(error)}`); }
     finally { lock.current = false; setBusy(false); }
   }
 
-  async function publish(event: FormEvent) {
-    event.preventDefault();
-    if (!recipe || !latest || !publication || lock.current) return;
-    const name = publication.name.trim();
-    const price = Number(publication.price.trim().replace(',', '.'));
-    if (!name || !Number.isFinite(price) || price <= 0 || price > 1000000 || Math.round(price * 100) / 100 !== price) {
-      setFailure('Escribe el nombre de venta y un precio en pesos con hasta dos decimales.');
-      return;
-    }
-    lock.current = true;
-    setBusy(true);
-    setFailure('');
-    try {
-      const { data, error } = await supabase.rpc('pos_publish_smoothies_recipe', {
-        p_recipe: recipe.id, p_trial: latest.id, p_name: name, p_price: price,
-      }).abortSignal(AbortSignal.timeout(10_000));
-      if (error || typeof data !== 'string') throw new Error(error?.message ?? 'Vuelve a intentar.');
-      const product = await supabase.from('products').select('id,name,is_active').eq('id', data).abortSignal(AbortSignal.timeout(10_000)).single();
-      if (product.error || !product.data) throw new Error(product.error?.message ?? 'Vuelve a abrir el producto.');
-      onChange({ ...recipe, product_id: data, product: product.data });
-      setPublication(null);
-      setMessage(product.data.is_active ? 'Tu producto ya está disponible en caja.' : 'Tu producto está fuera de venta. Revisa el nombre y el precio antes de activarlo.');
-      announceCatalogChange();
-    } catch (error) { setFailure(`No se confirmó el cambio. ${errorMessage(error)}`); }
-    finally { lock.current = false; setBusy(false); }
-  }
-
   return <section className="recipe-book-panel recipe-book-detail">
-    <header><h2>{recipe?.name ?? 'Nueva receta'}</h2>{recipe && <span className="recipe-stage">{recipeStage(recipe)}</span>}</header>
-    <ol className="recipe-steps" aria-label="De la receta a la venta">
-      <li aria-current={!recipe?.product_id ? 'step' : undefined}><span>1</span><div><strong>Prueba tu receta</strong><small>Guarda cantidades y ajustes.</small></div></li>
-      <li aria-current={recipe?.product_id && !recipe.product?.is_active ? 'step' : undefined}><span>2</span><div><strong>Prepara el menú</strong><small>Revisa el precio y actívala.</small></div></li>
-      <li aria-current={recipe?.product?.is_active ? 'step' : undefined}><span>3</span><div><strong>Vende en caja</strong><small>Elige la bebida y cobra.</small></div></li>
-    </ol>
-    {recipe?.product_id && !form && !publication && <div className="recipe-next-step">
-      <div><strong>{recipe.product?.is_active ? 'Tu bebida ya está en caja' : recipe.product ? 'Tu bebida aún no está en venta' : 'Revisa cómo está tu producto'}</strong>
-        <p>{recipe.product?.is_active ? 'Puedes seguir probando aquí. Las nuevas pruebas no cambian el producto que vendes.' : 'Tus pruebas siguen privadas. El producto se vende solo cuando lo activas.'}</p></div>
-      <Link className="admin-primary-button" href={`/admin/productos?producto=${encodeURIComponent(recipe.product_id)}`}>{recipe.product?.is_active ? 'Ver mi producto' : 'Revisar y poner en venta'}<ArrowRight size={17} aria-hidden="true" /></Link>
-      {recipe.product?.is_active && <Link className="admin-secondary-button" href="/">Ir a caja</Link>}
-    </div>}
+    <header><h2>{recipe?.name ?? 'Nueva receta'}</h2></header>
     {form && <form onSubmit={saveTrial}>
       {!recipe && <label className="admin-field">Nombre de la receta<input required maxLength={100} value={form.name} disabled={busy} placeholder="Mango con coco" onChange={event => setForm({ ...form, name: event.target.value })} /></label>}
       <label className="admin-field">Ingredientes y cantidades<small>Incluye cuánto rinde y las unidades: g, ml o piezas.</small><textarea required rows={4} maxLength={4000} value={form.ingredients} disabled={busy} placeholder={'Para 1 vaso de 16 oz:\n150 g de mango\n120 ml de leche de coco'} onChange={event => setForm({ ...form, ingredients: event.target.value })} /></label>
@@ -258,18 +205,11 @@ function RecipeDetail({ recipe, onChange, onEditState, save }: {
         {recipe && <button type="button" className="admin-secondary-button" disabled={busy} onClick={() => { if (dirty && !confirm('¿Descartar los cambios de esta prueba?')) return; setForm(null); setFailure(''); }}>Cancelar</button>}
       </div>
     </form>}
-    {publication && <form onSubmit={publish} className="recipe-publication">
-      <h3>Crear borrador del menú</h3><p>Solo se copiarán el nombre y el precio. Después podrás revisarlo y ponerlo en venta. Tus cantidades, pasos y notas siguen privados.</p>
-      <label className="admin-field">Nombre en el menú<input required maxLength={100} value={publication.name} disabled={busy} onChange={event => setPublication({ ...publication, name: event.target.value })} /></label>
-      <label className="admin-field">Precio de venta (MXN)<input required inputMode="decimal" maxLength={12} value={publication.price} disabled={busy} onChange={event => setPublication({ ...publication, price: event.target.value })} /></label>
-      <div className="recipe-book-actions"><button type="submit" className="admin-primary-button" disabled={busy}>{busy ? 'Creando…' : 'Crear borrador'}</button><button type="button" className="admin-secondary-button" disabled={busy} onClick={() => { setPublication(null); setFailure(''); }}>Cancelar</button></div>
-    </form>}
     {failure && <p className="recipe-book-message" role="alert">{failure}</p>}
     {message && <p className="recipe-book-message" role="status">{message}</p>}
     {recipe && <div className="recipe-history">
       <div className="recipe-book-actions">
-        {!form && !publication && recipe.product_id === null && <button type="button" className="admin-primary-button" disabled={!latest || loading || !!error} onClick={() => { setMessage(''); setFailure(''); setPublication({ name: recipe.name, price: '' }); }}>Llevar al menú<ArrowRight size={17} aria-hidden="true" /></button>}
-        {!form && !publication && <button type="button" className="admin-secondary-button" disabled={loading || !!error} onClick={startTrial}>Hacer otra prueba</button>}
+        {!form && <button type="button" className="admin-secondary-button" disabled={loading || !!error} onClick={startTrial}>Hacer otra prueba</button>}
         {trials.length > 1 && !loading && !error && <button type="button" className="admin-secondary-button" aria-expanded={comparison !== null} onClick={() =>
           setComparison(comparison ? null : { left: trials[1].id, right: trials[0].id })}><GitCompareArrows size={17} aria-hidden="true" />{comparison ? 'Ver historial' : 'Comparar pruebas'}</button>}
       </div>

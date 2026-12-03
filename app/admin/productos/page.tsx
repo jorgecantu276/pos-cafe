@@ -20,8 +20,6 @@ import WeeklySpecial from './WeeklySpecial';
 import OpeningCount from './OpeningCount';
 import './smoothies-catalog.css';
 
-type PrivateRecipe = { id: string; name: string; product_id: string | null };
-const noRecipes: PrivateRecipe[] = [];
 
 async function uploadCatalogPhoto(file: File, extension: string) {
   const bucket = supabase.storage.from('catalog-photos');
@@ -73,14 +71,6 @@ function CatalogPage() {
   const applyCatalog = useCallback((data: { pending: boolean }) => setPending(data.pending), []);
   const { data: { actor, products, extras }, loading, error: loadError, reload: fetchData } = useResource(loadCatalog, { actor: '', pending: false, products: [] as ProductRow[], extras: [] as ExtraRow[] }, applyCatalog);
 
-  const loadRecipes = useCallback(async (signal: AbortSignal): Promise<PrivateRecipe[]> => {
-    if (!smoothies) return noRecipes;
-    const { data, error } = await supabase.rpc('pos_smoothies_recipes').abortSignal(signal);
-    if (error || !Array.isArray(data)) throw Error('No se pudieron consultar tus recetas.');
-    return data;
-  }, [smoothies]);
-  const { data: recipes, loading: recipesLoading, error: recipesError, reload: reloadRecipes } = useResource(loadRecipes, noRecipes);
-  const recipeFor = (productId: string) => recipes.find(recipe => recipe.product_id === productId);
   const focusedProduct = focusedId ? products.find(product => product.id === focusedId) : undefined;
 
   useEffect(() => {
@@ -191,7 +181,6 @@ function CatalogPage() {
       <header className="workspace-admin-heading-row"><h1>Catálogo</h1><button type="button" onClick={handleToggleForm} className="admin-primary-button"><PlusCircle size={20}/>{`Nuevo ${activeTab === 'items' ? 'producto' : 'extra'}`}</button></header>
       {smoothies && <div className="smoothies-catalog-guide">
         <p>Revisa el nombre, el precio y los extras. Los productos en venta aparecen en caja.</p>
-        <Link href="/admin/recetario">Ir a mis recetas</Link>
       </div>}
       {focusedId && (focusedProduct ? <section className="smoothies-product-focus" aria-labelledby="focused-product-title">
         <div><span className="smoothies-product-state">{focusedProduct.is_active === false ? 'Fuera de venta' : 'En venta'}</span>
@@ -201,10 +190,8 @@ function CatalogPage() {
         <div className="smoothies-product-next">
           <button type="button" className="admin-secondary-button" disabled={showForm || loading} onClick={() => handleEdit(focusedProduct, 'items')}>Editar producto</button>
           {focusedProduct.is_active === false ? <button type="button" className="admin-primary-button" disabled={showForm || loading} onClick={() => void reactivate(focusedProduct, 'product')}>Poner en venta</button> : <Link className="admin-primary-button" href="/">Ver en caja</Link>}
-          {!recipesLoading && !recipesError && recipeFor(focusedProduct.id) && <Link href={`/admin/recetario?receta=${encodeURIComponent(recipeFor(focusedProduct.id)!.id)}`}>Volver a la receta</Link>}
         </div>
       </section> : <p role="status" className="admin-form-message">{loading ? 'Buscando el producto…' : 'No se encontró este producto. Puedes buscarlo en el catálogo.'}</p>)}
-      {smoothies && recipesError && <p role="alert" className="smoothies-catalog-note">No se pudieron consultar los enlaces a tus recetas. <button type="button" className="admin-secondary-button" disabled={recipesLoading} onClick={() => void reloadRecipes()}>Reintentar</button></p>}
       <div className="catalog-toolbar">
         <div className="catalog-scopes">
         <div className="admin-segmented" role="group" aria-label="Tipo de catálogo"><button type="button" aria-pressed={activeTab === 'items'} onClick={() => selectTab('items')}>Productos</button><button type="button" aria-pressed={activeTab === 'extras'} onClick={() => selectTab('extras')}>Extras</button></div>
@@ -218,7 +205,6 @@ function CatalogPage() {
           <div className="catalog-item">{p.image_url && <ProductPhoto product={p} width={44} height={44} illustrativeFallback={false} className="catalog-product-photo"/>}<div className="catalog-copy"><h2>{p.name}</h2><p>{p.category || 'Otros'}{p.customizable && !!p.wizard_steps?.length && ` · ${p.wizard_steps.join(' · ')}`}</p></div></div>
           <strong className="catalog-price">${Number(p.price).toFixed(2)}</strong><div className="catalog-actions">
             {(smoothies || p.is_active !== false) && <button type="button" className="admin-secondary-button" aria-label={`Editar ${p.name}`} title={`Editar ${p.name}`} onClick={() => handleEdit(p, 'items')}>Editar</button>}
-            {smoothies && !recipesLoading && !recipesError && recipeFor(p.id) && <Link className="admin-secondary-button" href={`/admin/recetario?receta=${encodeURIComponent(recipeFor(p.id)!.id)}`} aria-label={`Ver receta de ${p.name}`}>Receta</Link>}
             {p.is_active===false ? <button type="button" className="admin-secondary-button" aria-label={`${smoothies ? 'Poner en venta' : 'Reactivar'} ${p.name}`} onClick={()=>void reactivate(p,'product')}>{smoothies ? 'Poner en venta' : 'Reactivar'}</button>
               : <button type="button" className="admin-icon-button admin-danger-icon" aria-label={`Desactivar ${p.name}`} title={`Desactivar ${p.name}`} onClick={() => void deactivate(p.id, 'product')}><Trash2 size={19}/></button>}
           </div>

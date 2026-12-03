@@ -11,7 +11,7 @@ const brand = 'pos-smoothies-local-v1';
 const lock = 810192417;
 const upgrades = ['202611140024_smoothies_import.sql', '202611140025_smoothies_weekly_special.sql',
   '202611140026_smoothies_recipe_book.sql', '202611140027_smoothies_counter.sql', '202611140028_smoothies_first_shift.sql',
-  '202611140029_smoothies_setup.sql'];
+  '202611140029_smoothies_setup.sql', '202612020030_smoothies_editable_rate.sql'];
 
 export function localTarget(value, protocol, port) {
   const url = new URL(value);

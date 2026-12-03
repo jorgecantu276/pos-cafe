@@ -6,7 +6,7 @@ const browserTables = new Set(['products', 'extras', 'profiles', 'customers', 'c
 // Provider settlement, backup exports and service-only functions never use this proxy.
 const browserRpcs = new Set([
   'pos_smoothies_special', 'pos_set_smoothies_special', 'pos_smoothies_opening_plan', 'pos_count_smoothies_opening',
-  'pos_smoothies_recipes', 'pos_smoothies_recipe_trials', 'pos_save_smoothies_recipe_trial', 'pos_publish_smoothies_recipe', 'pos_save_smoothies_extra',
+  'pos_smoothies_recipes', 'pos_smoothies_recipe_trials', 'pos_save_smoothies_recipe_trial', 'pos_save_smoothies_extra',
   'pos_login_profiles', 'get_register_shortcuts', 'pos_set_register_shortcuts',
   'pos_checkout', 'pos_abandon_checkout', 'pos_open_shift', 'pos_shift_summary', 'pos_shift_expenses', 'pos_close_shift', 'pos_closed_shift',
   'pos_search_customers', 'pos_enroll_customer', 'pos_edit_customer', 'pos_customer_report', 'pos_customer_history',

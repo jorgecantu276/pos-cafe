@@ -74,7 +74,9 @@ try {
   assert.ok(existsSync(path.join(standalone, 'server.js')), 'Falta el servidor portable de Next.');
   cpSync(standalone, runtimePath, { recursive: true, dereference: true, filter: file => !path.basename(file).startsWith('.env') });
   copy(stage, runtimePath, ['public', '.next/static']);
-  rmSync(path.join(runtimePath, 'public/receipt-branding'), { recursive: true, force: true });
+  for (const cafeAsset of ['receipt-branding', 'favicon.ico', 'manifest.json']) {
+    rmSync(path.join(runtimePath, 'public', cafeAsset), { recursive: true, force: true });
+  }
   copy(source, runtimePath, ['supabase/migrations', 'supabase/smoothies', 'supabase/schema.snapshot.json',
     'scripts/printing/windows-print.ps1', 'scripts/printing/DesktopPrinter.cs', 'scripts/smoothies/Print-BluetoothReceipt.ps1', 'scripts/staging/safety.mjs',
     'scripts/backups/restore-business.mjs', 'scripts/customer/lan.mjs', 'lib/business-backup-format.mjs', 'lib/smoothies-backup-assets.mjs', 'lib/business-backup-export.mjs',

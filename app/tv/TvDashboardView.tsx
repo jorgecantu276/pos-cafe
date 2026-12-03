@@ -2,6 +2,7 @@
 import { useEffect, useState } from 'react';
 import { TV_LOGIN_URL } from '@/lib/login-return';
 import { CAFE_TIME_ZONE, visibleTvOrders, tvCountdown, tvTime, type TvSnapshot } from '@/lib/tv-dashboard';
+import { posProfile } from '@/lib/pos-profile';
 import './tv.css';
 export default function TvDashboardView({ snapshot, now, failure, accessLost = false, stale = false }: {
     snapshot: TvSnapshot | null;
@@ -36,7 +37,7 @@ export default function TvDashboardView({ snapshot, now, failure, accessLost = f
         setFullscreenError(true);
     } }
     return <main className="tv-screen"><div className="tv-layout">
- <header className="tv-header"><p className="tv-brand">Cariñito Mío <span>· Preparación</span></p><div className="tv-header-right"><span className="tv-date">{clock && new Intl.DateTimeFormat('es-MX', { timeZone: CAFE_TIME_ZONE, weekday: 'long', day: 'numeric', month: 'long' }).format(clock)}</span><time className="tv-clock">{clock ? tvTime(clock.toISOString()).slice(0, 5) : '—:—'}</time></div></header>
+ <header className="tv-header"><p className="tv-brand">{posProfile.shortName} <span>· Preparación</span></p><div className="tv-header-right"><span className="tv-date">{clock && new Intl.DateTimeFormat('es-MX', { timeZone: CAFE_TIME_ZONE, weekday: 'long', day: 'numeric', month: 'long' }).format(clock)}</span><time className="tv-clock">{clock ? tvTime(clock.toISOString()).slice(0, 5) : '—:—'}</time></div></header>
  {(notice || accessLost) && <div role="alert" className="tv-notice"><strong>{accessLost ? 'Acceso requerido' : 'Datos sin actualizar'}</strong><span>{notice}</span>{accessLost && <a href={TV_LOGIN_URL}>Iniciar sesión</a>}</div>}
  <div className="tv-heading"><div><p className="tv-eyebrow">COCINA · SOLO ALIMENTOS</p><h1>Órdenes en preparación</h1></div><p className="tv-count">{data ? `${orders.length} ${orders.length === 1 ? 'orden' : 'órdenes'}` : 'Conectando…'}</p></div>
  {orders.length ? <section className="tv-queue" aria-label="Órdenes de alimentos">{orders.slice(page * 6, page * 6 + 6).map(order => <article className={`tv-card${Date.parse(order.expiresAt) - +clock! <= 300000 ? ' tv-card-soon' : ''}`} key={order.id}>

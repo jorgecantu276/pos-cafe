@@ -141,6 +141,7 @@ try {
     });
   }
   await page.goto(`${base}/login`);
+  assert.equal(await page.locator('link[rel~="icon"][href*="favicon"]').count(), 0);
   await page.getByRole('button', { name: 'Administrador', exact: true }).click();
   assert.equal(await page.getByLabel('Contraseña', { exact: true }).evaluate(input => input === document.activeElement), true);
   await page.screenshot({ path: path.join(artifacts, 'POS Smoothies - Acceso.png') });
@@ -164,6 +165,16 @@ try {
     await opening.getByRole('button', { name: 'Abrir caja', exact: true }).click();
     await opening.waitFor({ state: 'hidden' });
     assert.equal(ok(await admin.rpc('pos_drawer_status')).rate, 20);
+    const shiftId = ok(await admin.rpc('pos_drawer_status')).active.id;
+    await page.goto(`${base}/admin/caja`);
+    for (const value of ['18', '20']) {
+      await page.getByRole('button', { name: 'Editar tipo de cambio' }).click();
+      await page.getByLabel('Tipo de cambio guardado MXN por USD').fill(value);
+      await page.getByRole('button', { name: 'Guardar', exact: true }).click();
+      await page.getByText('Tipo de cambio guardado.', { exact: true }).waitFor();
+      assert.equal(ok(await admin.rpc('pos_drawer_status')).rate, Number(value));
+      assert.equal(ok(await admin.rpc('pos_drawer_status')).active.id, shiftId);
+    }
     console.log('PASS: primera apertura con $300 MXN y $1 USD al tipo de cambio guardado.');
     await page.goto(`${base}/admin/productos`);
     await page.getByText('Importar formulario de smoothies', { exact: true }).click();
@@ -205,7 +216,7 @@ try {
     const recipeName = 'Mango con coco';
     const privateNote = 'Probar con menos hielo para que quede más cremoso.';
     await page.goto(`${base}/admin/productos`);
-    await page.getByRole('link', { name: 'Ir a mis recetas', exact: true }).click();
+    await page.goto(`${base}/admin/recetario`);
     await page.getByRole('button', { name: 'Nueva receta' }).click();
     await page.getByLabel('Nombre de la receta').fill(recipeName);
     await page.getByLabel('Ingredientes y cantidades').fill('150 g de mango\n120 ml de leche de coco\n40 g de hielo');
@@ -258,21 +269,12 @@ try {
     assert.equal((await staff.rpc('pos_smoothies_recipes')).error?.code, '42501');
     assert.ok((await createClient(config.api, config.anon, { auth }).rpc('pos_smoothies_recipes')).error);
 
-    await page.getByRole('button', { name: 'Llevar al menú', exact: true }).click();
-    await page.getByRole('heading', { name: 'Crear borrador del menú', exact: true }).waitFor();
-    await page.getByLabel('Nombre en el menú').fill(`${recipeName} 16 oz`);
-    await page.getByLabel('Precio de venta (MXN)').fill('89.50');
-    await page.getByRole('button', { name: 'Crear borrador', exact: true }).click();
-    await page.getByText('Tu producto está fuera de venta. Revisa el nombre y el precio antes de activarlo.', { exact: true }).waitFor();
-    const trials = ok(await admin.rpc('pos_smoothies_recipe_trials', { p_recipe: card.id }));
-    const productId = ok(await admin.rpc('pos_publish_smoothies_recipe', { p_recipe: card.id, p_trial: trials[0].id, p_name: `${recipeName} 16 oz`, p_price: 89.5 }));
-    const products = ok(await admin.from('products').select('id, name, price, description, is_active').eq('name', `${recipeName} 16 oz`));
-    assert.equal(products.length, 1);
-    assert.equal(products[0].id, productId);
-    assert.equal(Number(products[0].price), 89.5);
-    assert.ok(!products[0].description);
-    assert.equal(products[0].is_active, false);
-    await page.getByRole('link', { name: 'Revisar y poner en venta', exact: true }).click();
+    assert.equal(await page.getByRole('button', { name: 'Llevar al menú', exact: true }).count(), 0);
+    assert.equal(ok(await admin.from('products').select('id').eq('name', `${recipeName} 16 oz`)).length, 0);
+    const { id: productId } = ok(await service.from('products').insert({
+      name: `${recipeName} 16 oz`, price: 89.5, category: 'Smoothies', is_active: false,
+    }).select('id').single());
+    await page.goto(`${base}/admin/productos`);
     if (audit) {
       await page.getByRole('button', { name: 'Extras', exact: true }).click();
       await page.getByRole('button', { name: 'Nuevo extra', exact: true }).click();
@@ -320,6 +322,8 @@ try {
     await page.getByRole('button', { name: 'Cobrar', exact: true }).click();
     await page.getByRole('group', { name: 'Billetes recibidos' }).getByRole('button', { name: '$100', exact: true }).click();
     await page.getByText('$10.50', { exact: true }).waitFor();
+    await page.getByRole('button', { name: 'USD', exact: true }).click();
+    assert.equal(await page.getByLabel('Recibido MXN', { exact: true }).count(), 0);
     await page.getByRole('button', { name: 'MXN + USD', exact: true }).click();
     await page.getByRole('button', { name: 'Recibir $5 USD', exact: true }).click();
     assert.equal(await page.getByLabel('Recibido MXN').inputValue(), '');
@@ -450,12 +454,12 @@ try {
       console.log('PASS: respaldo cifrado restaurado en otra base, con acceso, venta, corte, recetas, conteos, foto idéntica y dos impresiones registradas.');
     }
     await page.goto(`${base}/admin`);
-    const today = page.getByRole('region', { name: 'De tu receta a la barra', exact: true });
+    const today = page.getByRole('region', { name: 'Resumen de hoy', exact: true });
     await today.getByText('$89.50', { exact: true }).waitFor();
     await today.getByRole('button', { name: 'Actualizar ventas', exact: true }).click();
     await today.getByText('$89.50', { exact: true }).waitFor();
     await page.screenshot({ path: path.join(artifacts, 'POS Smoothies - Hoy en la barra.png') });
-    await today.getByRole('link', { name: /^2\. Prepara tu menú/ }).click();
+    await page.goto(`${base}/admin/productos`);
     await page.locator('summary').filter({ hasText: 'Especial de la semana' }).click();
     await page.getByLabel('Smoothie destacado').waitFor();
     console.log('PASS: exact installed package completed import, catalog, recipe, sale, closing, and full backup restoration with external browser requests blocked.');
