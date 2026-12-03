@@ -493,7 +493,7 @@ test('a confirmed close leaves sign-out optional; retrying sign-out never saves 
 test('actual closing handler loads one authoritative summary and preserves the dialog on failed reads',async()=>{
   let queryCalls=0,opened=false,cash=0,expenses:unknown;const notices:string[]=[];
   const snapshot={register_id:'r',status:'open',cash_sales:33030,expenses:[],expenses_revision:2,total_sales:33890};
-  const common={items:[],setCloseAction:()=>{},setHandoffTarget:()=>{},DENOMINATIONS:[100],setBreakdown:()=>{},setDollarsInBox:()=>{},registerId:'r',checkoutReview:null,checkoutInFlight:{current:false},expenseInFlight:{current:false},expenseError:null,
+  const common={smoothies:false,items:[],setCloseAction:()=>{},setHandoffTarget:()=>{},DENOMINATIONS:[100],setBreakdown:()=>{},setDollarsInBox:()=>{},registerId:'r',checkoutReview:null,checkoutInFlight:{current:false},expenseInFlight:{current:false},expenseError:null,
     draftOwner:{current:'a'},shiftSummary:{current:null},supabase:{},
     localStorage:{getItem:()=>null},expenseRequestKey:()=>'',setExpenses:(value:unknown)=>expenses=value,
     setCashSales:(value:number)=>cash=value,setShowCierre:(value:boolean)=>opened=value,alert:(value:string)=>notices.push(value)};
@@ -502,6 +502,16 @@ test('actual closing handler loads one authoritative summary and preserves the d
   opened=false;
   await handler('handleOpenCierre',{...common,loadShiftSummary:async()=>{throw Error('offline');}})();
   assert.equal(opened,false);assert.match(notices[0],/turno sigue abierto/);
+  let settlementRate = '', savedRate: number | undefined;
+  await handler('handleOpenCierre', { ...common, smoothies: true,
+    loadShiftSummary: async () => ({ ...snapshot, exchange_rate: 18 }),
+    loadDrawerStatus: async () => ({ rate: 19, active: { id: 'r' } }),
+    setExchangeRate: (value: string) => { settlementRate = value; },
+    setDrawer: (status: { rate: number }) => { savedRate = status.rate; },
+  })();
+  assert.equal(opened, true);
+  assert.equal(settlementRate, '18');
+  assert.equal(savedRate, 19);
 });
 
 test('an expense acknowledgment arriving after cashier switch cannot overwrite the next cashier',async()=>{
