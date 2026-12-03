@@ -55,6 +55,16 @@ test('saved Smoothies cut queues one Bluetooth copy across cashier/manager retri
     assert.equal(job.orderId, `shift:${shiftId}`);
     assert.equal(job.queue, 'COM4');
     assert.equal(document.nonFiscal, true);
+    const rows = document.sections[0];
+    const styles = document.styles?.[0];
+    const movements = rows.indexOf('MOVIMIENTOS DEL TURNO');
+    const expense = rows.findIndex(row => row.includes('Vasos de prueba'));
+    const reconciliation = rows.indexOf('ARQUEO DE EFECTIVO');
+    const difference = rows.findIndex(row => row.startsWith('DIFERENCIA'));
+    assert.ok(movements >= 0 && movements < expense && expense < reconciliation && reconciliation < difference);
+    assert.match(rows.find(row => row.startsWith('Retiros / gastos')) ?? '', /-\$9\.50 MXN$/);
+    assert.equal(styles?.[difference], 'receipt-total');
+    assert.equal(rows[difference + 1], 'Caja cuadrada');
     const payload = bluetoothReceiptBytes(document).toString('ascii');
     for (const line of ['Lumma Fresh', 'CORTE DE CAJA (Z)', 'Daniela', '$89.50 MXN', 'Vasos de prueba', '$9.50 MXN'])
       assert.ok(payload.includes(line), line);

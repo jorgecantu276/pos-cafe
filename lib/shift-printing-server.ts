@@ -15,7 +15,10 @@ const dateFormat = new Intl.DateTimeFormat('es-MX', { dateStyle: 'short', timeSt
 const date = (value?: string) => value && Number.isFinite(Date.parse(value))
   ? dateFormat.format(new Date(value)) : 'Sin fecha registrada';
 const label = (value: string) => value.replace(/[\u0000-\u001f\u007f]/g, ' ').trim();
-const money = (value: string | number) => `$${Number(value).toFixed(2)} MXN`;
+const money = (value: string | number) => {
+  const amount = Number(value);
+  return `${amount < 0 ? '-' : ''}$${Math.abs(amount).toFixed(2)} MXN`;
+};
 const isAmount = (value: unknown) => (typeof value === 'number' || (typeof value === 'string' && value.trim() !== ''))
   && Number.isFinite(Number(value));
 
@@ -43,18 +46,24 @@ function shiftDocument(report: StoredShift, ticket: string, reprint: boolean): S
   add(`Apertura: ${date(report.opened_at)}`);
   add(`Cierre: ${date(report.closed_at ?? report.created_at)}`);
   add('', 'separator');
+  add('MOVIMIENTOS DEL TURNO', 'heading');
+  add('');
+  addAmount('Ventas totales', report.total_sales, 'heading');
   addAmount('Fondo inicial', report.starting_cash);
-  addAmount('Ventas totales', report.total_sales);
   addAmount('Ventas en efectivo', cashSalesCents / 100);
-  addAmount('Retiros / gastos', report.total_expenses);
-  addAmount('Efectivo esperado', report.expected_cash);
-  addAmount('Efectivo contado', report.counted_cash);
-  addAmount('Diferencia', report.difference, 'heading');
+  addAmount('Retiros / gastos', -Number(report.total_expenses));
   if (report.expenses_detail.length) {
-    add('');
-    add('Detalle de gastos', 'heading');
-    for (const expense of report.expenses_detail) addAmount(label(expense.desc), expense.amount);
+    for (const expense of report.expenses_detail) addAmount(`  ${label(expense.desc)}`, expense.amount);
   }
+  add('', 'separator');
+  add('ARQUEO DE EFECTIVO', 'heading');
+  add('');
+  addAmount('Efectivo esperado', report.expected_cash);
+  addAmount('Efectivo contado', report.counted_cash, 'heading');
+  add('');
+  addAmount('DIFERENCIA', report.difference, 'receipt-total');
+  const difference = Number(report.difference);
+  add(difference === 0 ? 'Caja cuadrada' : difference < 0 ? 'Faltante de caja' : 'Sobrante de caja');
   if (report.manager_reason) {
     add('');
     add(`Cerrado por responsable: ${label(report.manager_reason)}`);
