@@ -17,6 +17,7 @@ import { loadReport, reportParams, reportQuery, reportMoney, reportDate, reportP
 import { isCanceled } from '@/lib/shift';
 import { cancelLegacySale, cancellationNotice } from '@/lib/cancellation';
 import AdminDialog from '../AdminDialog';
+import SaleDetail, { saleItemName, salePaymentLabel } from './SaleDetail';
 import { Loader2, Keyboard, Delete, Printer, Ban, AlertCircle } from 'lucide-react';
 
 export default function VentasPage() {
@@ -103,8 +104,8 @@ export default function VentasPage() {
         <div className="workspace-sales-total"><span>Ventas pagadas <strong>{reportMoney(report.summary.sales)}</strong></span><span>{report.summary.completed} tickets · {reportPeriod(query, report.day)}</span></div>
         <div className="workspace-sales-list" aria-label="Tickets">{filteredOrders.map(order => <button type="button" key={order.id} onClick={() => setSelectedOrder(order)}>
           <span><strong>#{String(order.ticket_number ?? order.id.split('-')[0]).padStart(4, '0')}</strong><small>{reportDate(order.created_at, { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })}</small></span>
-          <span className="workspace-sales-items">{order.order_items.map(item => { const info=item.product_snapshot || (Array.isArray(item.products) ? item.products[0] : item.products); return item.quantity+' × '+(info?.name || 'Producto'); }).join(', ')}{isCanceled(order.status) && <small>Cancelado</small>}{order.status === 'pending' && <small>Pendiente de revisión</small>}</span>
-          <span className="workspace-sales-amount"><strong>{reportMoney(Number(order.total))}</strong><small>{order.payment_method}</small></span>
+          <span className="workspace-sales-items">{order.order_items.map(item => `${item.quantity} × ${saleItemName(item)}`).join(', ')}{isCanceled(order.status) && <small>Cancelado</small>}{order.status === 'pending' && <small>Pendiente de revisión</small>}</span>
+          <span className="workspace-sales-amount"><strong>{reportMoney(Number(order.total))}</strong><small>{posProfile.id === 'smoothies' ? salePaymentLabel(order) : order.payment_method}</small></span>
         </button>)}</div>
         {!filteredOrders.length && <p className="workspace-sales-empty">{search ? 'Sin resultados en este periodo.' : 'No hay ventas en este periodo.'}</p>}
         <ReportPagination page={report.page} pageSize={report.page_size} rows={report.summary.rows} onPage={page => setQuery({ ...query, page, asOf: report.as_of })}/>
@@ -124,7 +125,7 @@ export default function VentasPage() {
               </div>
             )}
 
-            <div className="bg-[#f5f5f7] rounded-2xl p-5 mb-6 space-y-3">
+            {posProfile.id === 'smoothies' ? <SaleDetail order={selectedOrder} /> : <div className="bg-[#f5f5f7] rounded-2xl p-5 mb-6 space-y-3">
               <h4 className="text-[10px] font-black uppercase text-[#86868b] tracking-widest border-b border-slate-200 pb-2 mb-3">Artículos</h4>
               {selectedOrder.order_items.map((item, idx) => {
                 const pInfo = item.product_snapshot || (Array.isArray(item.products) ? item.products[0] : item.products);
@@ -139,7 +140,7 @@ export default function VentasPage() {
                 <span className="text-[11px] font-bold text-slate-500 uppercase tracking-widest">Total</span>
                 <span className="text-2xl font-black tracking-tighter text-[#1d1d1f]">${Number(selectedOrder.total).toFixed(2)}</span>
               </div>
-            </div>
+            </div>}
 
         {isCanceled(selectedOrder.status) && <InventoryReturn key={selectedOrder.id} orderId={selectedOrder.id}/>}
       </AdminDialog>}

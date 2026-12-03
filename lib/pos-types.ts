@@ -64,6 +64,10 @@ export interface Sale {
   total: number;
   payment_method: string | null;
   status: string | null;
+  tender_mxn?: number | string | null;
+  tender_usd?: number | string | null;
+  exchange_rate?: number | string | null;
+  change_mxn?: number | string | null;
   order_items: SaleItem[];
 }
 export interface Expense { desc: string; amount: number }

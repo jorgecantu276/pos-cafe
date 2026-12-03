@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { act, createElement, type ComponentType } from 'react';
+import { act, createElement, StrictMode, type ComponentType } from 'react';
 import { createRoot } from 'react-dom/client';
 import { JSDOM } from 'jsdom';
 import * as ts from 'typescript';
@@ -86,7 +86,7 @@ test('actual login form preserves TV destination through failed authentication a
     }
     const destinations: string[] = [];
     let fail = true, refreshes = 0;
-    const client = { rpc: async () => ({ data: [{ id: 'test-admin', username: 'testowner', full_name: 'Prueba local', avatar_url: '/staff-avatars/avatar-2.svg' }], error: null }),
+    const client = { rpc: () => ({ abortSignal: async () => ({ data: [{ id: 'test-admin', username: 'testowner', full_name: 'Prueba local', avatar_url: '/staff-avatars/avatar-2.svg' }], error: null }) }),
       auth: { signInWithPassword: async () => ({ error: fail ? { message: 'Synthetic rejection' } : null }) } };
     const Page = compile('../app/login/page.tsx', {
       '@/components/StaffAvatar': { default: StaffAvatar, __esModule: true },
@@ -114,6 +114,64 @@ test('actual login form preserves TV destination through failed authentication a
       for (const [key, descriptor] of saved) {
         if (descriptor) Object.defineProperty(globalThis, key, descriptor); else Reflect.deleteProperty(globalThis, key);
       }
+    }
+  }
+});
+
+test('Smoothies login retries profiles after a connection failure and ignores a cancelled result', async () => {
+  const dom = new JSDOM('<div id="root"></div>', { url: 'https://pos.test/login' });
+  const saved = new Map<string, PropertyDescriptor | undefined>();
+  for (const [key, value] of Object.entries({ window: dom.window, document: dom.window.document, IS_REACT_ACT_ENVIRONMENT: true })) {
+    saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+    Object.defineProperty(globalThis, key, { configurable: true, value });
+  }
+  const stale = Promise.withResolvers<unknown>();
+  const retry = Promise.withResolvers<unknown>();
+  const requests: AbortSignal[] = [];
+  const Page = compile('../app/login/page.tsx', {
+    '@/components/StaffAvatar': { default: StaffAvatar, __esModule: true },
+    '@/lib/pos-profile': { posProfile: { id: 'smoothies', brand: 'Lumma Fresh', staffDomain: 'smoothies.local' } },
+    '@/lib/request-deadline': deadline, '@/lib/login-return': loginReturn,
+    '@/lib/supabase': { supabase: { rpc: (name: string) => {
+      assert.equal(name, 'pos_login_profiles');
+      return { abortSignal(signal: AbortSignal) {
+        requests.push(signal);
+        if (requests.length === 1) return stale.promise;
+        if (requests.length === 2) return Promise.resolve({ data: null, error: { message: 'LAN unavailable' } });
+        return retry.promise;
+      } };
+    } } },
+    '../register/WorkspaceRegister': { WorkspaceKeyboard }, '../register/workspace.css': {}, './login.css': {},
+    'next/navigation': { useRouter: () => ({}) },
+  }).default as ComponentType;
+  const document = dom.window.document;
+  const root = createRoot(document.getElementById('root')!);
+  const retryButton = () => [...document.querySelectorAll('button')].find(button => button.textContent === 'Reintentar cargar usuarios');
+  try {
+    await act(async () => root.render(createElement(StrictMode, null, createElement(Page))));
+    assert.equal(requests.length, 2);
+    assert.ok(requests[0].aborted);
+    assert.match(document.querySelector('[role="alert"]')?.textContent ?? '', /No se pudieron cargar los usuarios/);
+    assert.doesNotMatch(document.body.textContent ?? '', /No hay usuarios disponibles/);
+    assert.ok(document.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled);
+
+    await act(async () => retryButton()!.click());
+    assert.equal(requests.length, 3);
+    assert.match(document.querySelector('[role="status"]')?.textContent ?? '', /Cargando usuarios/);
+    assert.equal(retryButton(), undefined);
+    await act(async () => {
+      retry.resolve({ data: [{ id: 'current', username: 'ana', full_name: 'Ana Local' }], error: null });
+      stale.resolve({ data: [{ id: 'stale', username: 'viejo', full_name: 'Usuario antiguo' }], error: null });
+    });
+    assert.ok(document.querySelector('button[aria-label="Ana Local"]'));
+    assert.equal(document.querySelector('button[aria-label="Usuario antiguo"]'), null);
+    assert.equal(document.querySelector('[role="alert"]'), null);
+    assert.equal(dom.window.location.pathname, '/login');
+  } finally {
+    await act(async () => root.unmount());
+    dom.window.close();
+    for (const [key, descriptor] of saved) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor); else Reflect.deleteProperty(globalThis, key);
     }
   }
 });

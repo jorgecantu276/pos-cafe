@@ -183,6 +183,15 @@
 .workspace-admin .ticket-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; width: 100%; }
 .workspace-admin .ticket-actions > a { grid-column: 1 / -1; justify-content: center; }
 .workspace-admin .ticket-date { margin: 0 0 16px; color: #59687c; font-size: 14px; }
+.workspace-sale-detail { margin-bottom: 20px; padding: 16px; border: 1px solid #e2e7ef; border-radius: 14px; }
+.workspace-sale-detail h3 { margin: 0 0 10px; color: #59687c; font-size: 14px; }
+.workspace-sale-detail ul, .workspace-sale-detail dl, .workspace-sale-detail dd { margin: 0; padding: 0; list-style: none; }
+.workspace-sale-detail-row { display: flex; gap: 12px; justify-content: space-between; align-items: baseline; padding: 4px 0; }
+.workspace-sale-detail-row > :first-child { min-width: 0; overflow-wrap: anywhere; }
+.workspace-sale-detail-row > :last-child { text-align: right; flex-shrink: 0; max-width: 55%; font-variant-numeric: tabular-nums; }
+.workspace-sale-lines > li + li { border-top: 1px solid #e2e7ef; margin-top: 8px; padding-top: 8px; }
+.workspace-sale-detail .workspace-sale-extras, .workspace-sale-note { padding-left: 12px; color: #59687c; font-size: 14px; overflow-wrap: anywhere; }
+.workspace-sale-detail-total { border-top: 1px solid #e2e7ef; margin: 10px 0 16px; padding-top: 10px; }
 .workspace-admin main div[class*="bg-[#1d1d1f]"] > p { color: #d6deeb; }
 
 /* Catalog: find an item, inspect its price, then edit it. */

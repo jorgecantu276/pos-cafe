@@ -17,7 +17,8 @@ import { Keyboard, Eye, EyeOff, Coffee, Check, ArrowRight, Sparkles } from 'luci
 
 export default function LoginPage() {
   const [users, setUsers] = useState<LoginProfile[]>([]);
-  const [loadingUsers, setLoadingUsers] = useState(true);
+  const [usersState, setUsersState] = useState<'loading' | 'ready' | 'failed'>('loading');
+  const [usersAttempt, setUsersAttempt] = useState(0);
 
   const [selectedUsername, setSelectedUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -36,24 +37,26 @@ export default function LoginPage() {
   }, [selectedUsername, smoothies]);
 
 
-  // 🟢 1. OBTENER USUARIOS DE LA BASE DE DATOS
   useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
     const fetchProfiles = async () => {
       try {
-        const { data, error } = await withDeadline(() => supabase.rpc('pos_login_profiles'));
-
+        const { data, error } = await withDeadline(() => supabase.rpc('pos_login_profiles').abortSignal(signal), { signal });
+        if (signal.aborted) return;
         if (error) throw error;
         setUsers(data || []);
-      } catch (err) {
-        console.error("Error cargando perfiles:", err);
-        setError('No se pudieron cargar los usuarios. Revisa la conexión.');
+        setUsersState('ready');
+      } catch {
+        if (!signal.aborted) setUsersState('failed');
       } finally {
-        setLoadingUsers(false);
+        controller.abort();
       }
     };
 
-    fetchProfiles();
-  }, []);
+    void fetchProfiles();
+    return () => controller.abort();
+  }, [usersAttempt]);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -97,10 +100,15 @@ export default function LoginPage() {
 
   return <main className="workspace-login"><header><span className="workspace-login-brand">{smoothies ? <Sparkles size={22} /> : <Coffee size={22} />}<strong>{posProfile.brand}</strong></span><span>Caja</span></header><section className="workspace-login-panel"><div className="workspace-login-heading"><span aria-hidden="true">{smoothies ? <Sparkles size={30} /> : <Coffee size={30} />}</span><h1>{smoothies && selectedUser ? `Hola, ${selectedUser.full_name.split(' ')[0]}` : 'Iniciar sesión'}</h1><p>{smoothies && selectedUser ? 'Escribe tu contraseña.' : 'Elige tu usuario.'}</p></div>
     <form onSubmit={handleLogin}><fieldset disabled={loading} className="workspace-login-profiles"><legend>Usuario</legend>
-      {loadingUsers ? <p role="status">Cargando usuarios…</p> : users.map(user => <button type="button" key={user.id} aria-label={user.full_name} aria-pressed={selectedUsername === user.username} onClick={() => handleUserSelect(user.username || '')}>
+      {usersState === 'loading' && <p role="status">Cargando usuarios…</p>}
+      {usersState === 'failed' && <>
+        <p role="alert">No se pudieron cargar los usuarios. Revisa la conexión.</p>
+        <button type="button" onClick={() => { setUsersState('loading'); setUsersAttempt(attempt => attempt + 1); }}>Reintentar cargar usuarios</button>
+      </>}
+      {usersState === 'ready' && users.map(user => <button type="button" key={user.id} aria-label={user.full_name} aria-pressed={selectedUsername === user.username} onClick={() => handleUserSelect(user.username || '')}>
         <StaffAvatar value={user.avatar_url} username={user.username || user.full_name} size={40} className="workspace-login-avatar"/><span className="workspace-login-profile-copy"><strong><span>{user.full_name.split(' ')[0]}</span> {user.full_name.split(' ').slice(1).join(' ')}</strong><small>{user.username}</small></span>{selectedUsername === user.username && <Check size={21} aria-hidden="true" />}
       </button>)}
-      {!loadingUsers && !users.length && <p>No hay usuarios disponibles.</p>}
+      {usersState === 'ready' && !users.length && <p>No hay usuarios disponibles.</p>}
     </fieldset>
     <label className="workspace-login-password">Contraseña<div><input ref={passwordInput} type={showPass ? 'text' : 'password'} autoComplete="current-password" disabled={!selectedUsername || loading} aria-label="Contraseña" placeholder={selectedUsername ? `Contraseña de ${selectedUser?.full_name.split(' ')[0]}` : 'Elige tu usuario'} value={password} onChange={event => setPassword(event.target.value)} />
       <button type="button" aria-label={showPass ? 'Ocultar contraseña' : 'Mostrar contraseña'} disabled={!selectedUsername || loading} onClick={() => setShowPass(!showPass)}>{showPass ? <EyeOff size={21} /> : <Eye size={21} />}</button>

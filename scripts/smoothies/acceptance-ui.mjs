@@ -140,8 +140,20 @@ try {
       return route.continue();
     });
   }
+  if (audit) {
+    await page.route(`${base}/api/backend/rest/v1/rpc/pos_login_profiles`, route =>
+      route.fulfill({ status: 503, json: { message: 'Synthetic temporary profile outage' } }), { times: 1 });
+  }
   await page.goto(`${base}/login`);
   assert.equal(await page.locator('link[rel~="icon"][href*="favicon"]').count(), 0);
+  if (audit) {
+    const retry = page.getByRole('button', { name: 'Reintentar cargar usuarios', exact: true });
+    await retry.waitFor();
+    const beforeRetry = await page.evaluate(() => performance.timeOrigin);
+    await retry.click();
+    await page.getByRole('button', { name: 'Administrador', exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => performance.timeOrigin), beforeRetry, 'Retry must keep the login document.');
+  }
   await page.getByRole('button', { name: 'Administrador', exact: true }).click();
   assert.equal(await page.getByLabel('Contraseña', { exact: true }).evaluate(input => input === document.activeElement), true);
   await page.screenshot({ path: path.join(artifacts, 'POS Smoothies - Acceso.png') });
@@ -279,7 +291,7 @@ try {
       await page.getByRole('button', { name: 'Extras', exact: true }).click();
       await page.getByRole('button', { name: 'Nuevo extra', exact: true }).click();
       await page.getByLabel('Nombre', {exact:true}).fill('Coco tostado');
-      await page.getByLabel('Precio (MXN)').fill('5');
+      await page.getByLabel('Precio (MXN)').fill('0');
       await page.getByRole('checkbox', {name: 'Mango con coco 16 oz (inactivo)'}).check();
       await page.getByRole('button', {name: 'Guardar nuevo'}).click();
       await page.getByText('Cambios guardados.', {exact: true}).waitFor();
@@ -311,7 +323,7 @@ try {
     await builder.getByRole('button', { name: 'Cerrar Arma tu smoothie' }).click();
     await page.getByRole('button', { name: /Mango con coco 16 oz,.*89\.50/ }).click();
     if (audit) {
-      await builder.getByRole('button', { name: /Coco tostado/ }).waitFor();
+      await builder.getByRole('button', { name: /Coco tostado/ }).click();
       console.log('PASS: extra creado en Catálogo para un producto inactivo; en caja aparece únicamente en el producto asignado tras reactivarlo.');
     }
     await page.getByRole('button', { name: 'Agregar a la orden' }).click();
@@ -422,6 +434,9 @@ try {
       await page.goto(`${base}/admin/ventas`);
       const folio = String(sale.ticket_number).padStart(4, '0');
       await page.getByText(`#${folio}`, { exact: true }).click();
+      const storedDetail = page.getByRole('dialog', { name: `Ticket #${folio}` });
+      for (const line of ['Coco tostado', 'Incluido', 'Efectivo MXN + USD', '$40.00 MXN', '$3.00 USD', '1 USD = $20 MXN', '$10.50 MXN'])
+        await storedDetail.getByText(line, { exact: true }).waitFor();
       const receiptResponse = page.waitForResponse(response => new URL(response.url()).pathname === '/api/receipts'
         && response.request().method() === 'POST');
       await page.getByRole('button', { name: 'Reimprimir ticket', exact: true }).click();
