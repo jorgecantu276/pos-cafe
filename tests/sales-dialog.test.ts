@@ -6,6 +6,7 @@ import { JSDOM } from 'jsdom';
 import { act, createElement, type ComponentType, type ReactNode } from 'react';
 import * as ts from 'typescript';
 import AdminDialog from '../app/admin/AdminDialog';
+import * as saleDetail from '../app/admin/ventas/SaleDetail';
 import * as reports from '../lib/reports';
 import * as resource from '../lib/use-resource';
 import * as debounced from '../lib/use-debounced-value';
@@ -30,6 +31,7 @@ test('actual ticket dialog moves/restores focus, handles cancel and keeps a pend
     assert.equal(name, 'pos_sales_report');searches.push(args);const result = Promise.resolve({ error: null, data: report }); return Object.assign(result, { abortSignal: () => result });
   } };
   const imports: Record<string, unknown> = { '../inventario/InventoryReturn': {default:()=>null,__esModule:true}, '../AdminDialog': { default: AdminDialog, __esModule: true }, '@/lib/reports': reports,
+    './SaleDetail': { ...saleDetail, __esModule: true }, '@/lib/pos-profile': { posProfile: { id: 'smoothies' } },
     'next/link': { default: ({ href, children, ...props }: { href: string; children: ReactNode }) => createElement('a', { href, ...props }, children), __esModule: true },
     '@/lib/use-resource': resource,'@/lib/use-debounced-value':debounced, '@/lib/pos-types': types, '@/lib/shift': shift, '@/lib/cancellation': cancellation, '@/lib/supabase': { supabase: client },
     '@/lib/printing': { openPrintWindow: () => assert.fail('No printing during dialog verification') }, '@/lib/receipt-reprint': {},
@@ -47,6 +49,7 @@ test('actual ticket dialog moves/restores focus, handles cancel and keeps a pend
     await click(opener);
     const dialog = dom.window.document.querySelector('dialog')!;
     assert.equal(dialog.getAttribute('aria-modal'), 'true'); assert.equal(dom.window.document.getElementById(dialog.getAttribute('aria-labelledby')!)?.textContent, 'Ticket #0001');
+    assert.match(dialog.textContent ?? '', /Artículos.*55\.00 MXN.*Recibido MXN/s);
     assert.equal(dom.window.document.activeElement?.closest('dialog'), dialog);
     await cancel(); assert.equal(dom.window.document.querySelector('dialog'), null); assert.equal(dom.window.document.activeElement, opener);
     await click(opener); await click(button('Cancelar venta')); assert.equal(cancellations, 1);
