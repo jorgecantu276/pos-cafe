@@ -1,6 +1,6 @@
 'use client';
 import { posProfile } from '@/lib/pos-profile';
-import { receivedCashMXN, usdCashQuote } from '@/lib/usd-cash';
+import { parsePesoTender, receivedCashMXN, usdCashQuote } from '@/lib/usd-cash';
 
 import { memo, useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import ProductPhoto from '@/components/ProductPhoto';
@@ -122,7 +122,7 @@ export default function WorkspaceRegister(p: RegisterProps) {
       <section className="workspace-catalog" aria-label="Menú de productos">
         <header className="workspace-simple-toolbar">
           <div className="workspace-identity"><span className="workspace-brand-icon" aria-hidden="true">{p.smoothies ? <Sparkles size={23} /> : <Coffee size={23} />}</span><div><strong className="workspace-wordmark">{posProfile.brand}</strong><span className="workspace-cashier"><span aria-hidden="true" />{p.userName}</span></div></div>
-          <div className="workspace-shift-actions">{p.smoothies && p.isAdmin && <a href="/admin/recetario" className="workspace-admin-gateway">Recetario</a>}{p.isAdmin && <a href="/admin" className="workspace-admin-gateway"><Settings2 size={18} />Administración</a>}
+          <div className="workspace-shift-actions">{p.isAdmin && <a href="/admin" className="workspace-admin-gateway"><Settings2 size={18} />Administración</a>}
             {p.onHandoff && <button type="button" className="workspace-handoff" onClick={p.onHandoff}>Cambiar cajero</button>}
             <button type="button" onClick={p.onCloseShift}>Terminar turno</button></div>
         </header>
@@ -303,17 +303,25 @@ export function WorkspaceCheckout(p: CheckoutProps) {
   const cash = p.method === 'Efectivo' || p.method === 'Mixto';
   const canCharge = p.smoothies || !!p.phoneOrderLabel || validPagerNumber(p.pagerNumber);
   const parse = (value: string | number) => Number(String(value || 0).replace(',', '.'));
-  const received = receivedCashMXN(parse(p.mxn), parse(p.usd), p.exchangeRate);
+  const pesos = p.smoothies ? parsePesoTender(p.mxn) : parse(p.mxn);
+  const validMXN = !cash || pesos !== null;
+  const received = receivedCashMXN(pesos ?? 0, parse(p.usd), p.exchangeRate);
   const quote = usdCashQuote(p.total, p.exchangeRate);
   const validUSD = !cash || (acceptsUSD ? Number.isInteger(parse(p.usd)) && parse(p.usd) >= 0 : parse(p.usd) === 0);
-  const hasTender = Number.isFinite(received) && (p.mxn !== '' || p.usd !== '');
+  const hasTender = validMXN && Number.isFinite(received) && (p.mxn !== '' || p.usd !== '');
   const isShort = received < p.total && (!p.smoothies || hasTender);
   const change = <div className={`workspace-change${isShort ? ' is-short' : ''}`} aria-live="polite">
     <span>{isShort ? 'Faltan MXN' : p.smoothies ? 'Cambio MXN' : 'Cambio'}</span>
     <strong>{p.smoothies && !hasTender ? '—' : money(Math.abs(received - p.total))}</strong>
   </div>;
   const bills = [50, 100, 200, 500, 1000].filter(value => value >= p.total).slice(0, 3);
-  const key = (value: string) => { if ((currency === 'USD' ? /^\d{0,8}$/ : /^\d{0,8}(?:\.\d{0,2})?$/).test(value)) (currency === 'MXN' ? p.onMXN : p.onUSD)(value); };
+  const key = (value: string) => {
+    if (currency === 'USD') {
+      if (/^\d{0,8}$/.test(value)) p.onUSD(value);
+    } else if (p.smoothies ? parsePesoTender(value) !== null || value.length < String(p.mxn).length : /^\d{0,8}(?:\.\d{0,2})?$/.test(value)) {
+      p.onMXN(value);
+    }
+  };
   const methods = p.smoothies ? ['MXN', 'USD', 'MXN + USD', 'Tarjeta'] : acceptsUSD ? ['Efectivo', 'MXN + USD', 'Tarjeta'] : ['Efectivo', 'Tarjeta'];
   const usdMethod = (method: string) => method === 'USD' || method === 'MXN + USD';
   const paymentMethod = (method: string) => usdMethod(method) ? 'Mixto' : method === 'MXN' ? 'Efectivo' : method;
@@ -338,9 +346,10 @@ export function WorkspaceCheckout(p: CheckoutProps) {
       {acceptsUSD && p.method === 'Mixto' && <button type="button" disabled={p.busy || quote === null} onClick={() => { if (quote) { p.onMXN(''); p.onUSD(String(quote.usd)); setCurrency('USD'); } }}>Recibir ${quote?.usd ?? '—'} USD</button>}
       {p.smoothies && p.method === 'Efectivo' && !!bills.length && <div className="smoothie-bills" role="group" aria-label="Billetes recibidos">{bills.map(bill => <button type="button" key={bill} disabled={p.busy} aria-pressed={received === bill} onClick={() => p.onMXN(String(bill))}>${bill}</button>)}</div>}
     </div>}
+    {!validMXN && <p role="status">Escribe un importe en pesos con hasta dos decimales.</p>}
     {p.method === 'Tarjeta' && !p.clipEnabled && <label className="workspace-card-confirm"><input type="checkbox" disabled={p.busy} checked={cardConfirmed} onChange={event => setCardConfirmed(event.target.checked)} />Pago aprobado en la terminal</label>}
     </section><section className="workspace-checkout-keypad">{p.phoneOrderLabel?<p className="phone-order-state">{p.phoneOrderLabel} · Paga al recoger</p>:p.onPagerNumber&&<PagerPicker value={p.pagerNumber??null} onChange={p.onPagerNumber} disabled={p.busy}/>}{cash && <WorkspaceKeyboard numeric integer={currency === 'USD'} label={`Teclado ${currency}`} disabled={p.busy} value={String(currency === 'MXN' ? p.mxn : p.usd)} onChange={key} />}
-  </section></div></div><footer>{cash && change}<button type="button" className="workspace-primary" disabled={p.busy || p.insufficient || !canCharge || !validUSD || (p.method === 'Tarjeta' && !p.clipEnabled && !cardConfirmed)} onClick={()=>{if(canCharge && validUSD)p.onConfirm();}}>{p.busy ? 'Confirmando…' : p.method==='Tarjeta'&&p.clipEnabled?'Enviar a CLIP':'Confirmar pago'}</button></footer></WorkspaceDialog>;
+  </section></div></div><footer>{cash && change}<button type="button" className="workspace-primary" disabled={p.busy || p.insufficient || !canCharge || !validMXN || !validUSD || (p.method === 'Tarjeta' && !p.clipEnabled && !cardConfirmed)} onClick={()=>{if(canCharge && validMXN && validUSD)p.onConfirm();}}>{p.busy ? 'Confirmando…' : p.method==='Tarjeta'&&p.clipEnabled?'Enviar a CLIP':'Confirmar pago'}</button></footer></WorkspaceDialog>;
 }
 
 export function WorkspaceOpening(p: {

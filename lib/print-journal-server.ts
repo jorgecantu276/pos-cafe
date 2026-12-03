@@ -16,6 +16,10 @@ export class PrintCopyPending extends Error {
   constructor() { super('Hay una impresión pendiente. Revisa su estado antes de pedir otra copia.'); }
 }
 interface ExclusiveCopies { originalId: string; copyPrefix: string }
+export function receiptPrintGroup(orderId: string): ExclusiveCopies {
+  const originalId = orderId.toLowerCase();
+  return { originalId, copyPrefix: `receipt-copy:${originalId}:` };
+}
 function canonical(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonical);
   if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b)).map(([key, item]) => [key, canonical(item)]));
@@ -89,7 +93,8 @@ export class PrintJournal {
   }
   private assertNoOtherPendingCopy(orderId: string, group: ExclusiveCopies) {
     if (this.db.prepare(`SELECT 1 FROM jobs WHERE
-      (order_id=? OR order_id GLOB ?) AND order_id<>? AND state NOT IN ('submitted','cancelled') LIMIT 1`)
+      (order_id=? OR order_id GLOB ?) AND order_id<>? AND audience='customer'
+      AND state NOT IN ('submitted','cancelled') LIMIT 1`)
       .get(group.originalId, group.copyPrefix + '*', orderId)) throw new PrintCopyPending();
   }
   authorizeRecovery(input: PrintRecovery, exclusiveCopies?: ExclusiveCopies) {
@@ -127,9 +132,10 @@ export class PrintJournal {
     this.db.prepare(`UPDATE jobs SET state='cancelled',message=?,updated=?
       WHERE owner=? AND order_id=? AND state IN ('queued','blocked','preparing')`).run(message,this.now(), owner, orderId);
   }
-  ensure(owner: string, order: SavedOrder, queues: PrintQueues, options: ReceiptOptions = {}, only?: PrintAudience) {
+  ensure(owner: string, order: SavedOrder, queues: PrintQueues, options: ReceiptOptions = {}, only?: PrintAudience,
+    exclusiveCopies?: ExclusiveCopies) {
     const documents = saleDocuments(order, options);
-    this.ensureDocuments(owner,order,queues,documents,only);
+    this.ensureDocuments(owner,order,queues,documents,only,exclusiveCopies);
   }
   ensureDocuments(owner:string,sourceDocument:{id:string;ticket_number:string|number},queues:PrintQueues,documents:SalePrintDocuments,only?:PrintAudience,
     exclusiveCopies?: ExclusiveCopies) {

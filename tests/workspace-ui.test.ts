@@ -247,3 +247,16 @@ for(const smoothies of [false,true]) test(`${smoothies?'Smoothies':'Café'} acce
   },createElement(WorkspaceCheckout,{total:130,exchangeRate:16,method:'Mixto',mxn:'',usd:'9.25',orderType:'En Local',note:'',busy:false,insufficient:false,
     smoothies,acceptsUSD:true,pagerNumber:smoothies?null:1,onMethod:()=>{},onMXN:()=>{},onUSD:()=>{},onOrderType:()=>{},onNote:()=>{},onClose:()=>{},onConfirm:()=>assert.fail('No USD coins')}));
 });
+
+test('Smoothies blocks invalid pasted pesos even when USD covers the sale', async () => {
+  await render(async screen => {
+    assert.equal([...screen.querySelectorAll('button')].find(button => button.textContent === 'Confirmar pago')?.disabled, true);
+    assert.equal(screen.querySelector('.workspace-change')?.textContent, 'Cambio MXN—');
+    assert.match(screen.querySelector('[role="status"]')?.textContent ?? '', /hasta dos decimales/);
+  }, createElement(WorkspaceCheckout, {
+    total: 167, exchangeRate: 18, method: 'Mixto', mxn: '200.999', usd: '10',
+    orderType: 'En Local', note: '', busy: false, insufficient: false, smoothies: true, acceptsUSD: true,
+    onMethod: () => {}, onMXN: () => {}, onUSD: () => {}, onOrderType: () => {}, onNote: () => {},
+    onClose: () => {}, onConfirm: () => assert.fail('Invalid tender must not reach checkout'),
+  }));
+});

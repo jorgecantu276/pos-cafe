@@ -39,6 +39,17 @@ export interface ShiftPrintStatus {
 const directShiftPrints = new Set<string>();
 export const hasActiveShiftPrint = (orderId: string) => directShiftPrints.has(orderId);
 
+export const shiftPrintCheckoutKey = (actor: string) => `mi_cafe_checkout_review:${actor}`;
+
+export function retainCutPrintIntent(smoothies: boolean, actor: string) {
+  if (!smoothies) return undefined;
+  return (report: ShiftReport) => {
+    try {
+      rememberSalePrint(localStorage, shiftPrintCheckoutKey(actor), { id: `shift:${report.id}`, ticket_number: report.id });
+    } catch { /* The saved cut remains available in Historial de Cortes. */ }
+  };
+}
+
 export async function dispatchSavedShift(id: string, outbox?: { storage: PrintStorage; checkoutKey: string }): Promise<ShiftPrintStatus> {
   const orderId = `shift:${id}`;
   directShiftPrints.add(orderId);

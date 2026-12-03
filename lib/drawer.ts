@@ -48,7 +48,7 @@ async function submit(client: Client, storage: Storage, pending: Pending, onSave
     || (pending.operation === 'customer' && (typeof data.customer?.id !== 'string' || typeof data.customer.name !== 'string' || !Number.isFinite(data.customer.points)))
     || (pending.operation === 'rate' && data.rate !== pending.payload.rate)) throw new Error('El cambio sigue pendiente. Compruébalo antes de repetirlo.');
   if (storage.getItem(key) !== raw) throw new Error('Hay cambios en otra ventana. Actualiza la página.');
-  if (pending.operation === 'handoff' && data.report?.id) onSavedCut?.(data.report);
+  if (['handoff', 'manager_close'].includes(pending.operation) && data.report?.id) onSavedCut?.(data.report);
   storage.removeItem(key); return data;
 }
 async function locked<T>(actor: string, operation: Operation, action: () => Promise<T>): Promise<T> {

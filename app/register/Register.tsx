@@ -1,6 +1,6 @@
 'use client';
 import { posProfile } from '@/lib/pos-profile';
-import { receivedCashMXN, usdCashQuote } from '@/lib/usd-cash';
+import { parsePesoTender, receivedCashMXN, usdCashQuote } from '@/lib/usd-cash';
 
 import Image from 'next/image';
 import ProductPhoto from '@/components/ProductPhoto';
@@ -28,7 +28,7 @@ import PrintDispatch from './PrintDispatch';
 import PagerPicker from './PagerPicker';
 import PhoneOrders,{PhoneOrderContact} from './PhoneOrders';
 import {beginPhoneRequest,canPrintPhoneOrder,completePhoneRequest,getPhoneOrder,readPhoneRequest,submitPhoneRequest,validPhoneContact,withPhoneLock,type PhoneOrder,type PhoneRequest,type PhoneReturn} from '@/lib/phone-orders';
-import { dispatchSavedShift, printSavedShift, type ShiftPrintStatus } from '@/lib/shift-printing';
+import { dispatchSavedShift, printSavedShift, retainCutPrintIntent, type ShiftPrintStatus } from '@/lib/shift-printing';
 import { confirmClosingPrints } from '@/lib/closing-print-check';
 import { dispatchHistoricalReceipt, printHistoricalReceipt } from '@/lib/receipt-reprint';
 import './printing.css';
@@ -47,14 +47,6 @@ import {
 
 // DENOMINACIONES DE DINERO
 const DENOMINATIONS = [1000, 500, 200, 100, 50, 20, 10, 5, 2, 1, 0.50];
-
-function retainCutPrintIntent(smoothies: boolean, actor: string) {
-  if (!smoothies) return undefined;
-  return (report: ShiftReport) => {
-    try { rememberSalePrint(localStorage, `mi_cafe_checkout_review:${actor}`, { id: `shift:${report.id}`, ticket_number: report.id }); }
-    catch { /* The saved cut remains available in Historial de Cortes. */ }
-  };
-}
 
 export default function POSPage({appearance='workspace',clipEnabled=false,smoothies=false}:{appearance?:'owner'|'prototype'|'workspace';clipEnabled?:boolean;smoothies?:boolean}={}) {
   const { items, addItem, removeItem, replaceItem, updateQuantity, getTotal, clearCart,
@@ -958,6 +950,8 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
           const orderTotal = selectedPhoneOrder?.snapshot.total??getTotal(),orderItems=selectedPhoneOrder?.snapshot.items??items;
           if (!registerId || !orderItems.length || !Number.isFinite(orderTotal) || orderTotal <= 0 || isPaymentInsufficient) throw new Error('Revisa la orden, el turno y el importe recibido.');
           const cash = ['Efectivo','Mixto'].includes(paymentMethod);
+          const tenderMXN = cash ? (smoothies ? parsePesoTender(amountReceivedMXN) : parseAmount(amountReceivedMXN)) : 0;
+          if (tenderMXN === null) throw new Error('Escribe un importe en pesos con hasta dos decimales.');
           const tenderUSD = cash ? parseAmount(amountReceivedUSD) : 0;
           if (cash && tenderUSD !== 0 && !acceptsUSD) throw new Error('Guarda el tipo de cambio antes de recibir dólares.');
           if (cash && (!Number.isInteger(tenderUSD) || tenderUSD < 0)) throw new Error('Recibe dólares enteros. El cambio se entrega en pesos.');
@@ -965,7 +959,7 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
             ...(clipEnabled && paymentMethod==='Tarjeta' ? {provider:'clip' as const} : {}),
             payload: checkoutPayload(orderItems, {
               register_id: registerId, expected_total: orderTotal, payment_method: paymentMethod.toLowerCase(),
-              tender_mxn: cash ? parseAmount(amountReceivedMXN) : 0, tender_usd: tenderUSD,
+              tender_mxn: tenderMXN, tender_usd: tenderUSD,
               ...(smoothies && tenderUSD > 0 ? { expected_exchange_rate: drawer!.rate! } : {}),
               customer_id: selectedPhoneOrder?selectedPhoneOrder.customer_id??null:customerId, order_type: selectedPhoneOrder?.snapshot.order_type??orderType, order_note: selectedPhoneOrder?.snapshot.order_note??orderNote, pager_number:selectedPhoneOrder||smoothies?null:pagerNumber,
               ...(selectedPhoneOrder?{phone_order_id:selectedPhoneOrder.id,phone_order_revision:selectedPhoneOrder.revision}:{}),
@@ -1064,9 +1058,10 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
 
   // 🟢 LA MATEMÁTICA PROTEGIDA DEL CAMBIO
   const checkoutRate = smoothies ? drawer?.rate ?? 0 : parseAmount(exchangeRate);
-  const totalReceivedCombinedMXN = receivedCashMXN(parseAmount(amountReceivedMXN),parseAmount(amountReceivedUSD),checkoutRate);
+  const checkoutMXN = smoothies ? parsePesoTender(amountReceivedMXN) : parseAmount(amountReceivedMXN);
+  const totalReceivedCombinedMXN = receivedCashMXN(checkoutMXN??0,parseAmount(amountReceivedUSD),checkoutRate);
   const checkoutTotal=selectedPhoneOrder?.snapshot.total??getTotal();
-  const isPaymentInsufficient = (paymentMethod === 'Efectivo' || paymentMethod === 'Mixto') && (totalReceivedCombinedMXN < checkoutTotal || !Number.isInteger(parseAmount(amountReceivedUSD)));
+  const isPaymentInsufficient = (paymentMethod === 'Efectivo' || paymentMethod === 'Mixto') && (checkoutMXN === null || totalReceivedCombinedMXN < checkoutTotal || !Number.isInteger(parseAmount(amountReceivedUSD)));
 
   const catalogNotice = (catalogStale || catalogCheckError) && <div role="status" className="relative z-10 flex flex-wrap items-center gap-3 border-b border-amber-200 bg-amber-50 px-5 py-3 text-sm text-amber-950"><span>{catalogStale ? 'El menú cambió. Actualiza y revisa el pedido antes de cobrar.' : catalogCheckError} {(selectedFamily || selectedProduct || showCheckoutModal) && 'Cierra la ventana actual para actualizar.'}{checkoutReview && 'Primero resuelve la venta pendiente.'}</span><button type="button" className="rounded-xl border bg-white px-4 py-2 font-semibold disabled:opacity-50" disabled={loading || !!selectedFamily || !!selectedProduct || showCheckoutModal || !!checkoutReview || isProcessingCheckout || isClosingShift || savingExpense || openingShift} onClick={refreshCatalog}>Actualizar menú</button></div>;
   const printStatus = <PrintDispatch key={printCheckoutKey} checkoutKey={printCheckoutKey} latestOrderId={savedSale?.id??phonePrintId} />;
@@ -1088,7 +1083,7 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
       {showPhoneOrders&&<PhoneOrders client={supabase} disabled={isProcessingCheckout||isClosingShift||phoneBusy||!!phonePending||!!checkoutReview||!registerId} pending={!!phonePending} pendingError={phoneError} onRecover={()=>handlePhoneRequest(true)} onClose={()=>setShowPhoneOrders(false)} onPay={order=>void handlePayPhone(order)} onPrint={handlePrintPhone} onCancel={(order,reason,returns)=>handlePhoneRequest(false,{order,reason,returns})}/>}
 
       {/* MODAL: APERTURA DE TURNO */}
-      {drawerBlocked && drawer && <DrawerGate client={supabase} status={drawer} actor={drawerActor} isAdmin={isAdmin} reload={fetchData} logout={()=>void handleLogout()}/>}
+      {drawerBlocked && drawer && <DrawerGate client={supabase} status={drawer} actor={drawerActor} isAdmin={isAdmin} reload={fetchData} logout={()=>void handleLogout()} smoothies={smoothies}/>}
       {showApertura && !drawerBlocked && appearance==='workspace' && <WorkspaceOpening pesosOnly={!acceptsUSD} userName={userName} isAdmin={isAdmin} denominations={DENOMINATIONS} counts={breakdown} onCounts={setBreakdown}
         rate={exchangeRate} onRate={setExchangeRate} dollars={dollarsInBox} onDollars={setDollarsInBox} total={calculateTotalCash()} busy={openingShift}
         disabled={loading||!!loadError} onOpen={()=>void handleStartShift()} onLogout={()=>void handleLogout()} />}

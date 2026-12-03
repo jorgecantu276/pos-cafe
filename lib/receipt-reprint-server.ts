@@ -9,7 +9,7 @@ import { AccessError, isAuthUnavailable } from './user-management';
 import { withDeadline } from './request-deadline';
 import { readReceiptIssuer } from './receipt-issuer-server';
 import { printConfig, type PrintConfig } from './windows-print-server';
-import type { PrintJournal, PrintRecoveryAction } from './print-journal-server';
+import { receiptPrintGroup, type PrintJournal, type PrintRecoveryAction } from './print-journal-server';
 import { requireLocalPrintRequest } from './print-dispatch-server';
 import type { SaleItem } from './pos-types';
 
@@ -128,9 +128,11 @@ export async function handleReceiptCopyRequest(request: Request, client: Supabas
     throw new AccessError('Solicitud de reimpresión inválida.', 400);
   const receipt = await readReceipt(request, client, new URLSearchParams({ orderId }), options);
   const jobId = `receipt-copy:${receipt.orderId}:${copyId}`.toLowerCase();
+  const exclusiveCopies = receiptPrintGroup(receipt.orderId);
   const { owner, actorId, administrator, status, ticket } = receipt;
   const state = status === 'completed' ? 'completed' : 'cancelled';
   if (recovery && !administrator) throw new AccessError('Solo el responsable puede revisar una copia.', 403);
+  if (state === 'cancelled') journal.cancel(owner, receipt.orderId);
   const frozen = journal.getDocument(owner, jobId, 'customer');
   if (recovery && !frozen) throw new AccessError('No existe esta copia en el registro local.', 409);
   // The first section belongs to this copy, separate from the saved ticket.
@@ -154,10 +156,10 @@ export async function handleReceiptCopyRequest(request: Request, client: Supabas
       // Bind this explicit copy to the saved sale and the cancellation label in
       // its frozen document. The original print job keeps its separate identity.
       const identity = { id: jobId, ticket_number: ticket, state };
-      journal.ensureDocuments(owner, identity, config.queues, { customer: document, barista: { title: '', sections: [] } }, 'customer');
+      journal.ensureDocuments(owner, identity, config.queues, { customer: document, barista: { title: '', sections: [] } }, 'customer', exclusiveCopies);
     }
     if (recovery) journal.authorizeRecovery({ requestId: requestId as string, actor: actorId, owner, orderId: jobId, audience: 'customer',
-      action: action as PrintRecoveryAction, reason: (reason as string).trim() });
+      action: action as PrintRecoveryAction, reason: (reason as string).trim() }, exclusiveCopies);
   } catch (error) {
     throw new AccessError(error instanceof Error ? error.message : 'No se pudo registrar la reimpresión.', 409);
   }

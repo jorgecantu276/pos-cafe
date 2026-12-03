@@ -87,7 +87,7 @@ export default function DrawerAdmin() {
       </form>}
       {pendingRate && <div className="settings-editor"><SettingsNotice error={storageError}>{storageError ? 'No se pudo leer el cambio pendiente. Vuelve a abrir esta pantalla.' : 'Hay un cambio de tipo de cambio sin confirmar.'}</SettingsNotice><div><button type="button" disabled={busy} onClick={() => void save(true)}>Revisar cambio pendiente</button></div></div>}
     </SettingsGroup>
-    <ManagerRecovery actor={data.actor} status={data.status} reload={reload}/>
+    <ManagerRecovery actor={data.actor} status={data.status} reload={reload} smoothies={smoothies}/>
     <SettingsGroup title="Entregas entre cajeros">
       {!data.history.length ? <p className="settings-empty">Sin entregas todavía.</p> : <div className="settings-table-scroll"><table className="settings-table"><thead><tr>{['Fecha','Entrega','Recibe','Entregado','Recibido','Diferencia','Estado'].map(label => <th key={label}>{label}</th>)}</tr></thead><tbody>{data.history.map(h => <tr key={h.id}><td>{new Date(h.created_at).toLocaleString('es-MX', {timeZone:'America/Matamoros'})}</td><td>{h.from_name}</td><td>{h.to_name}</td><td>{money(h.delivered)}</td><td>{h.received === null ? 'Pendiente' : money(h.received)}</td><td>{h.difference === null ? '—' : money(h.difference)}</td><td>{h.accepted_at ? 'Recibida' : 'Pendiente'}{h.note && <details><summary>Ver nota</summary><p>{h.note}</p></details>}</td></tr>)}</tbody></table></div>}
     </SettingsGroup>

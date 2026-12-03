@@ -10,7 +10,7 @@ import type { SavedOrder } from '../lib/checkout';
 import { canReprintCustomerReceipt, customerSaleDocument, printRequestTarget, saleDocuments, type SalePrintDocument } from '../lib/sale-printing';
 import { selectPosProfile } from '../lib/pos-profile';
 import { printStyles } from '../lib/printing';
-import { PrintJournal } from '../lib/print-journal-server';
+import { PrintJournal, receiptPrintGroup } from '../lib/print-journal-server';
 import { handleReceiptCopyRequest, handleReceiptRequest, storedCustomerReceipt } from '../lib/receipt-reprint-server';
 import { dispatchHistoricalReceipt, renderReceiptReprint } from '../lib/receipt-reprint';
 
@@ -176,6 +176,9 @@ test('a Smoothies receipt copy uses the PC printer journal and retries only its 
     journal.ensure('cashier', order, config.queues, {}, 'customer');
     const copyId = randomUUID();
     await assert.rejects(send({ copyId }, 'https://example.test'), /dirección configurada/);
+    await assert.rejects(send({ copyId }), /impresión pendiente/);
+    await journal.dispatch('cashier', order.id);
+    submitted.length = 0;
     const sent = await send({ copyId });
     assert.equal(sent.jobs[0].state, 'submitted');
     assert.equal(sent.jobs[0].queue, 'COM4');
@@ -184,7 +187,7 @@ test('a Smoothies receipt copy uses the PC printer journal and retries only its 
     assert.equal(submitted.length, 1);
     assert.match(submitted[0].sections.flat().join('\n'), /REIMPRESIÓN[\s\S]*Recibido \$100\.00 MXN/);
     assert.deepEqual(original, unchanged);
-    assert.equal(journal.get('cashier', order.id)[0].state, 'queued');
+    assert.equal(journal.get('cashier', order.id)[0].state, 'submitted');
     const blockedCopyId = randomUUID();
     printerOffline = true;
     const blocked = await send({ copyId: blockedCopyId });
@@ -199,6 +202,10 @@ test('a Smoothies receipt copy uses the PC printer journal and retries only its 
     loseAcknowledgment = true;
     const uncertainCopyId = randomUUID();
     assert.equal((await send({ copyId: uncertainCopyId })).jobs[0].state, 'uncertain');
+    await assert.rejects(send({ copyId: randomUUID() }), /impresión pendiente/);
+    assert.throws(() => journal.authorizeRecovery({ requestId: randomUUID(), actor: 'manager', owner: 'cashier',
+      orderId: order.id, audience: 'customer', action: 'replace_missing', reason: 'El ticket original no salió.' },
+    receiptPrintGroup(order.id)), /impresión pendiente/);
     assert.match(submitted[1].sections[0].join('\n'), /VENTA CANCELADA/);
     assert.equal((await send({ copyId: uncertainCopyId })).jobs[0].state, 'uncertain');
     assert.equal(submitted.length, 2);
