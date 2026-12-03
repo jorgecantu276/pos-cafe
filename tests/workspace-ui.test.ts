@@ -236,6 +236,8 @@ for(const smoothies of [false,true]) test(`${smoothies?'Smoothies':'Café'} acce
     await click('Recibir $9 USD');
     assert.equal((screen.querySelector('[aria-label="Recibido USD"]') as HTMLInputElement).value,'9');
     assert.equal(screen.querySelector('.workspace-change')?.textContent,smoothies?'Cambio MXN$14.00':'Cambio$14.00');
+    assert.equal(screen.querySelector('footer .workspace-change'), screen.querySelector('.workspace-change'));
+    assert.equal(paid, undefined, 'The cashier can read the change before confirming the payment.');
     assert.equal([...screen.querySelectorAll('button')].find(button=>button.textContent==='.')?.disabled,true);
     assert.equal(screen.querySelector('.workspace-checkout-summary strong')?.textContent,'$130.00');
     await click('Confirmar pago');assert.deepEqual(paid,{mxn:'',usd:'9'});

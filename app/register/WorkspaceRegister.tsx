@@ -306,7 +306,12 @@ export function WorkspaceCheckout(p: CheckoutProps) {
   const received = receivedCashMXN(parse(p.mxn), parse(p.usd), p.exchangeRate);
   const quote = usdCashQuote(p.total, p.exchangeRate);
   const validUSD = !cash || (acceptsUSD ? Number.isInteger(parse(p.usd)) && parse(p.usd) >= 0 : parse(p.usd) === 0);
-  const change = <div className={`workspace-change ${received < p.total ? 'is-short' : ''}`} aria-live="polite"><span>{received < p.total ? 'Faltan MXN' : p.smoothies ? 'Cambio MXN' : 'Cambio'}</span><strong>{money(Math.abs(received - p.total))}</strong></div>;
+  const hasTender = Number.isFinite(received) && (p.mxn !== '' || p.usd !== '');
+  const isShort = received < p.total && (!p.smoothies || hasTender);
+  const change = <div className={`workspace-change${isShort ? ' is-short' : ''}`} aria-live="polite">
+    <span>{isShort ? 'Faltan MXN' : p.smoothies ? 'Cambio MXN' : 'Cambio'}</span>
+    <strong>{p.smoothies && !hasTender ? '—' : money(Math.abs(received - p.total))}</strong>
+  </div>;
   const bills = [50, 100, 200, 500, 1000].filter(value => value >= p.total).slice(0, 3);
   const key = (value: string) => { if ((currency === 'USD' ? /^\d{0,8}$/ : /^\d{0,8}(?:\.\d{0,2})?$/).test(value)) (currency === 'MXN' ? p.onMXN : p.onUSD)(value); };
   const methods = p.smoothies ? ['MXN', 'USD', 'MXN + USD', 'Tarjeta'] : acceptsUSD ? ['Efectivo', 'MXN + USD', 'Tarjeta'] : ['Efectivo', 'Tarjeta'];
@@ -320,21 +325,22 @@ export function WorkspaceCheckout(p: CheckoutProps) {
     setCardConfirmed(false);
     setCurrency(method === 'USD' ? 'USD' : 'MXN');
   }
-  return <WorkspaceDialog title="Cobrar" onClose={p.onClose} busy={p.busy} className={`workspace-checkout${p.smoothies ? ' smoothie-checkout' : ''}${acceptsUSD ? '' : ' mxn-only'}`}><div className="workspace-dialog-content"><div className={`workspace-checkout-main ${cash ? 'has-cash' : ''}`}><section className="workspace-checkout-details"><div className={`workspace-checkout-summary${acceptsUSD ? ' has-dual-totals' : ''}`}>
-      {acceptsUSD ? <div className="workspace-checkout-totals"><div><span>Total MXN</span><strong>{money(p.total)}</strong></div><div className="workspace-checkout-usd"><span>Total USD</span><b>{quote === null ? '—' : `$${quote.usd}`}</b></div></div> : <div><span>Total MXN</span><strong>{money(p.total)}</strong></div>}
+  const methodButtons = <div className="workspace-payment-methods" aria-label="Método de pago">{methods.map(method => <button type="button" key={method} disabled={p.busy || (usdMethod(method) && !acceptsUSD)} aria-pressed={p.method === paymentMethod(method) && (!usdMethod(method) || dollarsOnly === (method === 'USD'))} onClick={() => selectMethod(method)}>{method}</button>)}</div>;
+  const showUSDTotal = acceptsUSD && (!p.smoothies || p.method === 'Mixto');
+  return <WorkspaceDialog title="Cobrar" onClose={p.onClose} busy={p.busy} className={`workspace-checkout${p.smoothies ? ' smoothie-checkout' : ''}${acceptsUSD ? '' : ' mxn-only'}`}><div className="workspace-dialog-content">{p.smoothies && methodButtons}<div className={`workspace-checkout-main ${cash ? 'has-cash' : ''}`}><section className="workspace-checkout-details"><div className={`workspace-checkout-summary${showUSDTotal ? ' has-dual-totals' : ''}`}>
+      {showUSDTotal ? <div className="workspace-checkout-totals"><div><span>Total MXN</span><strong>{money(p.total)}</strong></div><div className="workspace-checkout-usd"><span>Total USD</span><b>{quote === null ? '—' : `$${quote.usd}`}</b></div></div> : <div><span>Total MXN</span><strong>{money(p.total)}</strong></div>}
       {!p.smoothies && <select aria-label="Tipo de pedido" value={p.orderType} disabled={p.busy||!!p.phoneOrderLabel} onChange={event => p.onOrderType(event.target.value)}><option value="En Local">Para aquí</option><option value="Para Llevar">Para llevar</option></select>}</div>
-    <div className="workspace-payment-methods" aria-label="Método de pago">{methods.map(method => <button type="button" key={method} disabled={p.busy || (usdMethod(method) && !acceptsUSD)} aria-pressed={p.method === paymentMethod(method) && (!usdMethod(method) || dollarsOnly === (method === 'USD'))} onClick={() => selectMethod(method)}>{method}</button>)}</div>
-    {p.smoothies && cash && <p className="workspace-caption">{acceptsUSD ? `1 USD = ${p.exchangeRate} MXN` : p.isAdmin ? <a href="/admin/caja">Guardar el tipo de cambio para recibir USD</a> : 'Pide a administración que configure el tipo de cambio para recibir USD.'}</p>}
+    {!p.smoothies && methodButtons}
+    {p.smoothies && cash && (!acceptsUSD || p.method === 'Mixto') && <p className="workspace-caption">{acceptsUSD ? `1 USD = ${p.exchangeRate} MXN` : p.isAdmin ? <a href="/admin/caja">Guardar el tipo de cambio para recibir USD</a> : 'Pide a administración que configure el tipo de cambio para recibir USD.'}</p>}
     {cash && <div className="workspace-cash-fields">{!dollarsOnly && <label>Recibido MXN<input aria-label="Recibido MXN" inputMode="decimal" disabled={p.busy} value={p.mxn} onFocus={() => setCurrency('MXN')} onChange={event => p.onMXN(event.target.value)} /></label>}
       {acceptsUSD && p.method === 'Mixto' && <label>Recibido USD<input aria-label="Recibido USD" inputMode="numeric" disabled={p.busy} value={p.usd} onFocus={() => setCurrency('USD')} onChange={event => { if (/^\d{0,8}$/.test(event.target.value)) p.onUSD(event.target.value); }} /></label>}
       {p.method === 'Efectivo' && <button type="button" disabled={p.busy} onClick={() => { p.onMXN(String(p.total)); p.onUSD(''); }}>Importe exacto</button>}
       {acceptsUSD && p.method === 'Mixto' && <button type="button" disabled={p.busy || quote === null} onClick={() => { if (quote) { p.onMXN(''); p.onUSD(String(quote.usd)); setCurrency('USD'); } }}>Recibir ${quote?.usd ?? '—'} USD</button>}
       {p.smoothies && p.method === 'Efectivo' && !!bills.length && <div className="smoothie-bills" role="group" aria-label="Billetes recibidos">{bills.map(bill => <button type="button" key={bill} disabled={p.busy} aria-pressed={received === bill} onClick={() => p.onMXN(String(bill))}>${bill}</button>)}</div>}
-      {p.smoothies && change}
     </div>}
     {p.method === 'Tarjeta' && !p.clipEnabled && <label className="workspace-card-confirm"><input type="checkbox" disabled={p.busy} checked={cardConfirmed} onChange={event => setCardConfirmed(event.target.checked)} />Pago aprobado en la terminal</label>}
     </section><section className="workspace-checkout-keypad">{p.phoneOrderLabel?<p className="phone-order-state">{p.phoneOrderLabel} · Paga al recoger</p>:p.onPagerNumber&&<PagerPicker value={p.pagerNumber??null} onChange={p.onPagerNumber} disabled={p.busy}/>}{cash && <WorkspaceKeyboard numeric integer={currency === 'USD'} label={`Teclado ${currency}`} disabled={p.busy} value={String(currency === 'MXN' ? p.mxn : p.usd)} onChange={key} />}
-  </section></div></div><footer>{cash && !p.smoothies && change}<button type="button" className="workspace-primary" disabled={p.busy || p.insufficient || !canCharge || !validUSD || (p.method === 'Tarjeta' && !p.clipEnabled && !cardConfirmed)} onClick={()=>{if(canCharge && validUSD)p.onConfirm();}}>{p.busy ? 'Confirmando…' : p.method==='Tarjeta'&&p.clipEnabled?'Enviar a CLIP':'Confirmar pago'}</button></footer></WorkspaceDialog>;
+  </section></div></div><footer>{cash && change}<button type="button" className="workspace-primary" disabled={p.busy || p.insufficient || !canCharge || !validUSD || (p.method === 'Tarjeta' && !p.clipEnabled && !cardConfirmed)} onClick={()=>{if(canCharge && validUSD)p.onConfirm();}}>{p.busy ? 'Confirmando…' : p.method==='Tarjeta'&&p.clipEnabled?'Enviar a CLIP':'Confirmar pago'}</button></footer></WorkspaceDialog>;
 }
 
 export function WorkspaceOpening(p: {
