@@ -49,7 +49,7 @@ test('actual ticket dialog moves/restores focus, handles cancel and keeps a pend
     await click(opener);
     const dialog = dom.window.document.querySelector('dialog')!;
     assert.equal(dialog.getAttribute('aria-modal'), 'true'); assert.equal(dom.window.document.getElementById(dialog.getAttribute('aria-labelledby')!)?.textContent, 'Ticket #0001');
-    assert.match(dialog.textContent ?? '', /Artículos.*55\.00 MXN.*Recibido MXN/s);
+    assert.match(dialog.textContent ?? '', /Artículos.*55\.00 MXN.*Recibido MXN/);
     assert.equal(dom.window.document.activeElement?.closest('dialog'), dialog);
     await cancel(); assert.equal(dom.window.document.querySelector('dialog'), null); assert.equal(dom.window.document.activeElement, opener);
     await click(opener); await click(button('Cancelar venta')); assert.equal(cancellations, 1);
