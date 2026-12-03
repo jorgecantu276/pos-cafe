@@ -58,6 +58,27 @@ la configuración y la confianza privada. La entrega usa una cookie propia de
 Smoothies: inicia sesión una vez después de actualizar. No importa datos de otro
 navegador.
 
+### Nombre local opcional
+
+Durante mantenimiento con caja cerrada, soporte puede agregar un nombre
+`nombre.local` sin cambiar la dirección IP ni la autoridad de confianza.
+La PC sirve el nombre por HTTPS en TCP 443 y conserva su acceso por IP y puerto
+3443. El instalador renueva el certificado del servidor para cubrir ambos.
+
+```powershell
+.\Instalar POS Smoothies.cmd -LanAddress 192.168.1.50 -LanHostname lummafresh.local -RenewLanCertificate
+```
+
+El POS anuncia el nombre por mDNS en la interfaz de esa IP cuando está listo
+y retira el anuncio al cerrar. La red del negocio debe permitir mDNS entre
+la PC y el iPad. Desde otro equipo de la red, verifica que el nombre resuelva
+solo a la IP reservada del POS. Comprueba que TCP 443 esté libre y, si Windows
+bloquea el acceso, permite TCP 443 y UDP 5353 solo en la red privada de la
+tienda. Abre el nombre en Safari, comprueba que el certificado se acepte,
+inicia sesión y vuelve a abrir la dirección IP como vía de recuperación.
+Safari mantiene una sesión separada en cada nombre. El acceso por IP sigue
+disponible si falla el nombre local.
+
 ## Aceptación en los equipos del negocio
 
 Desde el iPad, prueba inicio de sesión, fotos, productos/extras, recetario y una

@@ -3,6 +3,9 @@ import { randomBytes, createHash } from 'node:crypto';
 import { execFileSync, spawn } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { once } from 'node:events';
+import { request } from 'node:https';
+import { createRequire } from 'node:module';
+import { createServer } from 'node:net';
 import path from 'node:path';
 import { parseEnv } from 'node:util';
 import { pathToFileURL } from 'node:url';
@@ -68,6 +71,13 @@ const node = path.join(packageRoot, 'node.exe');
 assert.equal(execFileSync(node, ['-p', 'process.version'], { encoding: 'utf8', windowsHide: true }).trim(), 'v24.22.3');
 const next = JSON.parse(await readFile(path.join(packageRoot, 'app/node_modules/next/package.json'), 'utf8'));
 assert.equal(next.version, '16.4.6', 'The shipped server must carry the patched Next.js dependency.');
+const bundledScripts = path.join(packageRoot, 'app/scripts/smoothies');
+const bundledRequire = createRequire(path.join(bundledScripts, 'lan.mjs'));
+const publisher = bundledRequire.resolve('@homebridge/ciao');
+assert.ok(publisher.startsWith(path.join(bundledScripts, 'node_modules', '@homebridge', 'ciao') + path.sep),
+  'Name publication must resolve from the extracted standalone package, not the source checkout.');
+assert.equal(typeof bundledRequire('@homebridge/ciao').getResponder, 'function');
+console.log('PASS: exact ZIP bundles its independent mDNS publisher and dependencies.');
 const install = () => execFileSync(powershell, [...ps, path.join(packageRoot, 'app/scripts/smoothies/Install-Smoothies.ps1'),
   '-DataDirectory', fixture, '-NoShortcuts', '-Offline'], { env, windowsHide: true, stdio: 'inherit' });
 const base = 'http://127.0.0.1:3180';
@@ -99,6 +109,40 @@ async function ready(child) {
   }
   throw Error('The extracted installer did not start its identified standalone server.');
 }
+async function verifyNamedFront() {
+  const localHostname = 'lumma-acceptance.local';
+  const { provisionSmoothiesLan } = await import(pathToFileURL(path.join(bundledScripts, 'provision-lan.mjs')));
+  const certificate = await provisionSmoothiesLan({ origin: lan.origin, localHostname, directory: path.join(scratch, 'alias-certificate') });
+  const reservation = createServer();
+  await new Promise((resolve, reject) => {
+    reservation.once('error', reject);
+    reservation.listen(0, lan.address, resolve);
+  });
+  const localPort = reservation.address().port;
+  await new Promise(resolve => reservation.close(resolve));
+  const { startLanFront } = await import(pathToFileURL(path.join(packageRoot, 'app/scripts/customer/lan.mjs')));
+  const alias = await startLanFront({ ...certificate, appPort: 3180, localPort });
+  try {
+    const ca = await readFile(path.join(path.dirname(certificate.publicCertificate), 'Smoothies-iPad-CA.pem'));
+    const result = await new Promise((resolve, reject) => {
+      const response = request({ hostname: lan.address, port: localPort, servername: localHostname,
+        path: '/api/app-version', ca, headers: { host: new URL(alias.origin).host }, signal: AbortSignal.timeout(5000) }, incoming => {
+        let text = '';
+        incoming.setEncoding('utf8').on('data', chunk => { text += chunk; });
+        incoming.on('end', () => resolve({ status: incoming.statusCode, text }));
+        incoming.on('error', reject);
+      });
+      response.on('error', reject);
+      response.end();
+    });
+    assert.equal(result.status, 200);
+    assert.equal(JSON.parse(result.text).packageId, release.id);
+    const numeric = await fetch(`${lan.origin}/api/app-version`, { signal: AbortSignal.timeout(5000) });
+    assert.equal(numeric.status, 200);
+    assert.equal((await numeric.json()).packageId, release.id);
+    console.log('PASS: named and numeric trusted HTTPS reach the same installed package; name resolution remains a site check.');
+  } finally { await alias.close(); }
+}
 let settings, launch;
 try {
   if (lan) {
@@ -125,6 +169,7 @@ try {
   assert.equal(await waitForExit(competing), 0);
   assert.equal((await ready(launch)).instanceToken, identity.instanceToken);
   console.log('PASS: competing launch reuses the same identified app instance.');
+  if (lan) await verifyNamedFront();
   const ui = path.join(import.meta.dirname, 'acceptance-ui.mjs');
   execFileSync(node, [ui], { env, windowsHide: true, stdio: 'inherit', cwd: root });
   const keyBefore = await readFile(path.join(fixture, 'clave/recuperacion.key'));
@@ -182,7 +227,8 @@ try {
     result: 'pass', completedAt: new Date().toISOString(), version: release.appVersion, lanHttps: Boolean(lan), actualDeviceAcceptance: 'pending',
     sourceCommit: release.sourceCommit, familyRelease: release.familyRelease, packageId: release.id,
     next: next.version, node: process.versions.node, zipSha256: createHash('sha256').update(await readFile(zipFile)).digest('hex'), filesSha256,
-    checks: ['zip-build-equality', 'complete-file-index', 'exact-zip-install', 'private-config', 'launch-reuse', 'browser-offline', 'json-import',
+    checks: ['zip-build-equality', 'complete-file-index', 'exact-zip-install', 'bundled-local-name-publisher',
+      ...(lan ? ['named-https-with-ip-fallback'] : []), 'private-config', 'launch-reuse', 'browser-offline', 'json-import',
       'opening-counts', 'photos', 'private-recipes', 'extra-scope', 'weekly-special', 'cash-sale',
       'peso-change-before-payment', 'login-profile-retry', 'saved-sale-detail', 'stored-nonfiscal-reprint', 'saved-cut-pc-print',
       'closing', 'gzip', 'backup-attachment', 'full-restore', 'signed-live-update', 'docker-restart', 'installer-repair',

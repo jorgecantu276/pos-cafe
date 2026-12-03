@@ -31,6 +31,7 @@
     "test:restore-business": "node --import tsx scripts/backups/restore-drill.mjs"
   },
   "dependencies": {
+    "@homebridge/ciao": "1.4.1",
     "@supabase/ssr": "^0.10.0",
     "@supabase/supabase-js": "^2.101.1",
     "lucide-react": "^1.7.0",

@@ -26,6 +26,7 @@ if (env.SMOOTHIES_PORTABLE === '1') startup.SMOOTHIES_PORTABLE = '1';
 const lan = await readSmoothiesLan(env, { sourceRoot: root });
 if (lan) Object.assign(startup, { SMOOTHIES_LAN_ORIGIN: lan.origin,
   SMOOTHIES_LAN_CERT_FILE: lan.certFile, SMOOTHIES_LAN_KEY_FILE: lan.keyFile });
+if (lan?.localHostname) startup.SMOOTHIES_LAN_HOSTNAME = lan.localHostname;
 const localPath = value => value && path.isAbsolute(value) && !/^(?:\\\\|\/\/)/.test(value);
 const contains = (parent, child) => {
   const relative = path.relative(parent, child);

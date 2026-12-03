@@ -6,6 +6,7 @@ param(
     [string]$BackupExportDirectory,
     [string]$LanAddress,
     [ValidateRange(1024,65535)][int]$LanPort = 3443,
+    [ValidatePattern('^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.local$')][string]$LanHostname,
     [switch]$RenewLanCertificate,
     [ValidatePattern('^[a-f0-9]{64}$')][string]$ExpectedPreviousDatabaseContract,
     [switch]$NoShortcuts,
@@ -22,7 +23,7 @@ $DataDirectory = [IO.Path]::GetFullPath($DataDirectory)
 if (-not $SettingsPath) { $SettingsPath = Join-Path $DataDirectory 'instalacion.env' }
 $SettingsPath = [IO.Path]::GetFullPath($SettingsPath)
 if ($SiteFile) {
-    if ($PSBoundParameters.ContainsKey('LanAddress') -or $PSBoundParameters.ContainsKey('LanPort') -or $PSBoundParameters.ContainsKey('BackupExportDirectory')) {
+    if ($PSBoundParameters.ContainsKey('LanAddress') -or $PSBoundParameters.ContainsKey('LanPort') -or $PSBoundParameters.ContainsKey('LanHostname') -or $PSBoundParameters.ContainsKey('BackupExportDirectory')) {
         throw 'Usa la ficha del sitio o los parametros directos, sin mezclar configuraciones.'
     }
     $SiteFile = [IO.Path]::GetFullPath($SiteFile)
@@ -32,6 +33,9 @@ if ($SiteFile) {
     $LanAddress = $site.lanAddress
     $LanPort = $site.lanPort
     $BackupExportDirectory = $site.backupExportDirectory
+}
+if ($LanHostname -and (-not $LanAddress -or -not $RenewLanCertificate)) {
+    throw 'Para agregar un nombre local, indica la IP privada de esta PC y renueva el certificado HTTPS.'
 }
 if ($BackupExportDirectory) { $env:SMOOTHIES_BACKUP_EXPORT_DIR = $BackupExportDirectory }
 $docker = Get-Command docker.exe -ErrorAction SilentlyContinue
@@ -104,13 +108,16 @@ try {
     if ($LanAddress) {
         $lanArgs = @((Join-Path $app 'scripts\smoothies\provision-lan.mjs'), "https://${LanAddress}:$LanPort", (Join-Path $DataDirectory 'https'))
         if ($RenewLanCertificate) { $lanArgs += '--renew' }
+        if ($LanHostname) { $lanArgs += @('--local-hostname', $LanHostname) }
         $lanJson = & $node @lanArgs
         if ($LASTEXITCODE -ne 0) { throw 'No se pudo preparar HTTPS para la IP de esta PC.' }
         $lan = $lanJson | ConvertFrom-Json
         $env:SMOOTHIES_LAN_ORIGIN = $lan.origin
         $env:SMOOTHIES_LAN_CERT_FILE = $lan.certFile
         $env:SMOOTHIES_LAN_KEY_FILE = $lan.keyFile
+        $env:SMOOTHIES_LAN_HOSTNAME = $lan.localHostname
         Write-Host "Acceso de PC/iPad: $($lan.origin)"
+        if ($lan.localHostname) { Write-Host "Acceso con nombre local cuando su Wi-Fi lo resuelva: https://$($lan.localHostname)" }
         Write-Host "Acepta manualmente la autoridad en ambos equipos: $($lan.publicCertificate)"
         Write-Host "Huella de la autoridad: $($lan.fingerprint)"
     }

@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([Parameter(Mandatory=$true)][string]$Address, [Parameter(Mandatory=$true)][string]$Directory, [Parameter(Mandatory=$true)][string]$LeafDirectory)
+param([Parameter(Mandatory=$true)][string]$Address, [Parameter(Mandatory=$true)][string]$Directory, [Parameter(Mandatory=$true)][string]$LeafDirectory, [string]$LocalHostname)
 $ErrorActionPreference = 'Stop'
 
 # CertificateRequest signs in memory. No Windows certificate-store, trust or
@@ -27,7 +27,7 @@ public static class SmoothiesCertificate {
   static string Pem(string label,byte[] data) {
     return "-----BEGIN "+label+"-----\n"+Convert.ToBase64String(data,Base64FormattingOptions.InsertLineBreaks)+"\n-----END "+label+"-----\n";
   }
-  public static void Create(string address,string directory,string leafDirectory) {
+  public static void Create(string address,string directory,string leafDirectory,string localHostname) {
     var ip=System.Net.IPAddress.Parse(address);
     if(ip.AddressFamily!=System.Net.Sockets.AddressFamily.InterNetwork) throw new ArgumentException("Use IPv4");
     using(var authority=new RSACng(2048)) using(var key=new RSACng(2048)) {
@@ -54,7 +54,11 @@ public static class SmoothiesCertificate {
         request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature|X509KeyUsageFlags.KeyEncipherment,true));
         var purposes=new OidCollection();purposes.Add(new Oid("1.3.6.1.5.5.7.3.1"));
         request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(purposes,true));
-        request.CertificateExtensions.Add(new X509Extension("2.5.29.17",Der(0x30,Der(0x87,ip.GetAddressBytes())),false));
+        var addressName=Der(0x87,ip.GetAddressBytes());
+        var names=String.IsNullOrEmpty(localHostname)
+          ? Der(0x30,addressName)
+          : Der(0x30,addressName,Der(0x82,Encoding.ASCII.GetBytes(localHostname)));
+        request.CertificateExtensions.Add(new X509Extension("2.5.29.17",names,false));
         var serial=new byte[16];using(var random=RandomNumberGenerator.Create())random.GetBytes(serial);serial[0]&=0x7f;serial[0]|=1;
         using(var server=request.Create(ca,before,before.AddDays(365),serial)) {
           File.WriteAllBytes(Path.Combine(directory,"Smoothies-iPad-CA.cer"),ca.Export(X509ContentType.Cert));
@@ -69,4 +73,7 @@ public static class SmoothiesCertificate {
   }
 }
 '@
-[SmoothiesCertificate]::Create($Address, $Directory, $LeafDirectory)
+if ($LocalHostname -and $LocalHostname -cnotmatch '^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.local$') {
+  throw 'Usa un nombre local en minúsculas con el formato nombre.local.'
+}
+[SmoothiesCertificate]::Create($Address, $Directory, $LeafDirectory, $LocalHostname)

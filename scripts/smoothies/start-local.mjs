@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { setTimeout as wait } from 'node:timers/promises';
 import path from 'node:path';
 import { localTarget } from './prepare-local.mjs';
 import { openSmoothiesLan, readSmoothiesLan } from './lan.mjs';
@@ -92,7 +93,7 @@ if (!building) {
     'El paquete de POS Smoothies no está completo.');
   releaseId = hash(JSON.stringify([root, buildId]));
   configId = hash(JSON.stringify([api.origin, anon, service, printDirectory, backupDirectory, backupKey,
-    ...(lan ? [[lan.origin, lan.fingerprint]] : []), ...(backupExportDirectory ? [backupExportDirectory] : []),
+    ...(lan ? [[lan.origin, lan.fingerprint, ...(lan.localHostname ? [lan.localHostname] : [])]] : []), ...(backupExportDirectory ? [backupExportDirectory] : []),
     ...(receiptPort ? [[receiptPort, receiptEnabledAt]] : [])]));
   instanceToken = randomUUID();
   if (!await backendReady()) {
@@ -140,6 +141,17 @@ function openBrowser() {
   });
 }
 
+async function publishAliasWhenReady(publish, signal) {
+  const deadline = Date.now() + 60_000;
+  while (!signal.aborted && Date.now() < deadline) {
+    if ((await existingInstance())?.instanceToken === instanceToken) {
+      if (!signal.aborted) await publish();
+      return;
+    }
+    await wait(250, undefined, { signal });
+  }
+}
+
 async function main() {
   if (action === 'open') {
     assert.equal(process.platform, 'win32', `Usa start y abre ${browserUrl} en el navegador.`);
@@ -148,7 +160,8 @@ async function main() {
   if (building) await rm(buildFile, { force: true });
   // Bind exclusively before Next starts. A failed front never leaves a partial app.
   const front = await openSmoothiesLan(lan);
-  let child, monitor, stopping = false, result;
+  const publishing = new AbortController();
+  let child, monitor, announcement, stopping = false, result;
   const stop = () => { stopping = true; child?.kill(); };
   try {
     const args = portable && !building ? [path.join(root, 'server.js')]
@@ -160,6 +173,11 @@ async function main() {
       child.once('exit', code => resolve(code ?? 1));
     });
     process.once('SIGINT', stop); process.once('SIGTERM', stop);
+    if (front?.publishAlias) {
+      announcement = publishAliasWhenReady(front.publishAlias, publishing.signal).catch(error => {
+        if (!publishing.signal.aborted) console.error(`No se pudo publicar el nombre local: ${error.message}`);
+      });
+    }
     const stopFile = portable && process.env.SMOOTHIES_DATA_HOME ? path.join(process.env.SMOOTHIES_DATA_HOME, 'detener-caja') : '';
     monitor = stopFile && setInterval(async () => {
       if (stopping) return;
@@ -181,10 +199,12 @@ async function main() {
     }
     result = await finished;
   } finally {
+    publishing.abort();
     process.removeListener('SIGINT', stop); process.removeListener('SIGTERM', stop);
     if (monitor) clearInterval(monitor);
     if (child && child.exitCode === null && child.signalCode === null) child.kill();
     await front?.close();
+    await announcement;
   }
   if (building && result === 0) {
     const buildId = (await readFile(path.join(buildDirectory, 'BUILD_ID'), 'utf8')).trim();

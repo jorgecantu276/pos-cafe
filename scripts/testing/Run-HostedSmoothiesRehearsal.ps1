@@ -68,7 +68,8 @@ $ownedEngineValidated = $false
 $ownedProxyRemoved = $false
 $ownedContextRemoved = $false
 $imageCacheProof = $null
-$requiredChecks = @('zip-build-equality','complete-file-index','exact-zip-install','private-config','launch-reuse','browser-offline','json-import',
+$requiredChecks = @('zip-build-equality','complete-file-index','exact-zip-install','bundled-local-name-publisher','named-https-with-ip-fallback',
+    'private-config','launch-reuse','browser-offline','json-import',
     'opening-counts','photos','private-recipes','extra-scope','weekly-special','cash-sale','peso-change-before-payment','login-profile-retry','saved-sale-detail','closing','stored-nonfiscal-reprint','saved-cut-pc-print','gzip','backup-attachment','full-restore','signed-live-update','docker-restart','installer-repair',
     'external-ciphertext-copy','external-copy-failure-local-preserved','external-copy-restart-retry')
 

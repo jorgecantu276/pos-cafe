@@ -39,21 +39,21 @@ function linkDependencies(from, to) {
 }
 
 const copied = new Map();
-function recoveryDependency(name, parent = path.join(source, 'package.json')) {
+function runtimeDependency(name, parent = path.join(source, 'package.json'), modules = path.join(runtimePath, 'node_modules')) {
   const resolver = createRequire(parent);
   const folder = resolver.resolve.paths(name)?.map(directory => path.join(directory, name))
     .find(directory => existsSync(path.join(directory, 'package.json')));
   assert.ok(folder, `No se encontró el paquete ${name}.`);
   const manifest = JSON.parse(readFileSync(path.join(folder, 'package.json'), 'utf8'));
-  if (copied.has(name)) {
-    assert.equal(copied.get(name), manifest.version, `Versiones incompatibles de ${name}.`);
+  const target = path.join(modules, name);
+  if (copied.has(target)) {
+    assert.equal(copied.get(target), manifest.version, `Versiones incompatibles de ${name}.`);
     return;
   }
-  copied.set(name, manifest.version);
-  const target = path.join(runtimePath, 'node_modules', name);
+  copied.set(target, manifest.version);
   mkdirSync(path.dirname(target), { recursive: true });
   cpSync(folder, target, { recursive: true, dereference: true, filter: file => path.basename(file) !== 'node_modules' });
-  for (const dependency of Object.keys(manifest.dependencies || {})) recoveryDependency(dependency, path.join(folder, 'package.json'));
+  for (const dependency of Object.keys(manifest.dependencies || {})) runtimeDependency(dependency, path.join(folder, 'package.json'), modules);
 }
 
 try {
@@ -87,8 +87,9 @@ try {
       'Extract-Smoothies-Update.ps1','supabase']
       .map(name => `scripts/smoothies/${name}`)]);
   copy(source, runtimePath, ['BackendOwnership.psm1', 'SupportTransport.psm1', 'SmoothiesSupport.psm1', 'Report-SmoothiesSupport.ps1', 'Install-SmoothiesSupport.ps1', 'support-transport-origin.json'].map(name => `scripts/smoothies/${name}`));
-  recoveryDependency('pg');
-  recoveryDependency('@supabase/supabase-js');
+  runtimeDependency('pg');
+  runtimeDependency('@supabase/supabase-js');
+  runtimeDependency('@homebridge/ciao', undefined, path.join(runtimePath, 'scripts/smoothies/node_modules'));
   cpSync(process.execPath, path.join(output, 'node.exe'));
   cpSync(nodeLicense, path.join(output, 'Node-LICENSE.txt'));
   copy(source, output, ['Instalar POS Smoothies.cmd']);
