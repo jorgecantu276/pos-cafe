@@ -5,6 +5,7 @@ import { act, createElement, useState, type ReactNode, type ComponentProps } fro
 import WorkspaceRegister,{ WorkspaceOpening, WorkspaceCustomization, WorkspaceCheckout } from '../app/register/WorkspaceRegister';
 import { PrototypeCheckout } from '../app/register/PrototypeRegister';
 import { favoriteMenuCards, matchesMenuCard, menuCards } from '../lib/menu-cards';
+import { receivedCashMXN } from '../lib/usd-cash';
 
 async function render(work: (screen: Document, click: (label: string) => Promise<void>) => Promise<void>, component: ReactNode) {
   const dom = new JSDOM('<div id="root"></div>', { url: 'http://localhost' });
@@ -233,6 +234,46 @@ test('prototype Cafe checkout keeps totals together and shows only actual peso c
     else assert.doesNotMatch(screen.body.textContent!,/Cambio:/);
   },createElement(PrototypeCheckout,{total:55,exchangeRate:16,method:'Mixto',mxn:'',usd,orderType:'En Local',note:'',busy:false,insufficient:!usd,
     pagerNumber:1,onMethod:()=>{},onMXN:()=>{},onUSD:()=>{},onOrderType:()=>{},onNote:()=>{},onClose:()=>{},onConfirm:()=>{}}));
+});
+
+test('Smoothies offers two cash choices and can complete exact peso and mixed payments',async()=>{
+  const total=130, exchangeRate=15.075;
+  let paid: {mxn:string;usd:string} | undefined;
+  function Checkout(){
+    const [method,setMethod]=useState('Efectivo'), [mxn,onMXN]=useState(''), [usd,onUSD]=useState('');
+    return createElement(WorkspaceCheckout,{total,exchangeRate,method,mxn,usd,orderType:'En Local',note:'',busy:false,
+      insufficient:receivedCashMXN(Number(mxn),Number(usd),exchangeRate)<total,smoothies:true,acceptsUSD:true,
+      onMethod:value=>{setMethod(value);onMXN('');onUSD('');},onMXN,onUSD,onOrderType:()=>{},onNote:()=>{},onClose:()=>{},
+      onConfirm:()=>{paid={mxn,usd};}});
+  }
+  await render(async (screen,click)=>{
+    const amount=(currency:string)=>screen.querySelector<HTMLInputElement>(`[aria-label="Recibido ${currency}"]`)?.value;
+    const change=()=>screen.querySelector('footer .workspace-change')?.textContent;
+    assert.deepEqual([...screen.querySelectorAll('.workspace-payment-methods button')].map(button=>button.textContent),['MXN','USD y MXN','Tarjeta']);
+    await click('Importe exacto');
+    assert.equal(amount('MXN'),'130');
+    assert.equal(amount('USD'),undefined);
+    assert.equal(change(),'Cambio MXN$0.00');
+
+    await click('USD y MXN');
+    await click('Importe exacto');
+    assert.equal(amount('USD'),'');
+    assert.equal(amount('MXN'),'130');
+    assert.equal(change(),'Cambio MXN$0.00');
+
+    await click('MXN');
+    await click('USD y MXN');
+    await click('5');
+    assert.equal(amount('MXN'),'');
+    assert.equal(change(),'Faltan MXN$54.62');
+    await click('Importe exacto');
+    assert.equal(amount('USD'),'5');
+    assert.equal(amount('MXN'),'54.62');
+    assert.equal(change(),'Cambio MXN$0.00');
+    assert.equal(paid,undefined);
+    await click('Confirmar pago');
+    assert.deepEqual(paid,{mxn:'54.62',usd:'5'});
+  },createElement(Checkout));
 });
 
 for(const smoothies of [false,true]) test(`${smoothies?'Smoothies':'Café'} accepts whole USD and gives peso change without increasing the sale total`,async()=>{

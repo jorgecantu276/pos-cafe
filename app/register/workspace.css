@@ -84,10 +84,8 @@
 .smoothie-counter .workspace-product-grid .workspace-product:active:not(:disabled){border-color:#bb6d8e;background:#fae8ef}
 .smoothie-counter button.workspace-pay,.smoothie-checkout button.workspace-primary{background:#812d50;border-color:#812d50;color:#fff}
 .smoothie-counter button.workspace-pay:active:not(:disabled),.smoothie-checkout button.workspace-primary:active:not(:disabled){background:#60253f}
-.workspace-checkout.smoothie-checkout .workspace-payment-methods{grid-template-columns:repeat(4,minmax(0,1fr))}
 .smoothie-checkout>footer .workspace-change{min-width:0}
 @media(max-width:440px){
-  .workspace-checkout.smoothie-checkout .workspace-payment-methods{grid-template-columns:repeat(2,minmax(0,1fr))}
   .smoothie-checkout>footer{display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
   .smoothie-checkout>footer .workspace-change{width:100%;max-width:none;margin:0;padding:8px 12px}
 }
@@ -324,6 +322,8 @@
 .workspace-checkout-main.has-cash .workspace-payment-methods button{padding-inline:5px;font-size:13px}
 .workspace-cash-fields>label{margin-bottom:12px}
 .workspace-cash-fields>button{width:100%;margin-bottom:12px;background:#edf5ff;border-color:#e5efff;color:#0069dd;font-size:15px}
+.smoothie-cash-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.smoothie-cash-actions>button{min-width:0;background:#edf5ff;border-color:#e5efff;color:#0069dd;font-size:15px}
 .workspace-cash-fields .workspace-caption{margin:6px 0 10px}
 .workspace-checkout-keypad{min-width:0}
 .workspace-checkout-main:not(.has-cash) .workspace-checkout-keypad{margin-top:10px}

@@ -146,8 +146,12 @@ for(const {role,cash} of [
       }else{
         await click(button('Control de entrega: Elegir control'));await click(button('Control 1'));
       }
-      await click(button('Cobrar'));await click(button(smoothie?'USD':'MXN + USD'));
-      await click(button(`Recibir $${cash.usd} USD`));
+      await click(button('Cobrar'));await click(button(smoothie?'USD y MXN':'MXN + USD'));
+      if (smoothie) {
+        const keypad=dom.window.document.querySelector('[aria-label="Teclado numérico"]')!;
+        for (const digit of String(cash.usd)) await click(button(digit,keypad));
+        assert.equal(dom.window.document.querySelector<HTMLInputElement>('input[aria-label="Recibido MXN"]')?.value,'');
+      } else await click(button(`Recibir $${cash.usd} USD`));
       assert.equal(dom.window.document.querySelector('footer .workspace-change')?.textContent,`Cambio${smoothie?' MXN':''}$${cash.change.toFixed(2)}`);
       assert.equal(calls,0);
       await click(button('Confirmar pago'));
