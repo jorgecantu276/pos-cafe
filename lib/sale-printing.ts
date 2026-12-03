@@ -307,6 +307,15 @@ export function rememberPhonePrint(storage:PrintStorage,checkoutKey:string,order
   return id;
 }
 export function printRequestTarget(orderId:string) {
+  if (orderId.startsWith('shift:')) return {url:'/api/shift-printing',body:{shiftId:orderId.slice(6)}};
+  if (orderId.startsWith('shift-copy:')) {
+    const [, shiftId, copyId] = orderId.split(':');
+    return {url:'/api/shift-printing',body:{shiftId,copyId}};
+  }
+  if (orderId.startsWith('receipt-copy:')) {
+    const [, saleId, copyId] = orderId.split(':');
+    return {url:'/api/receipts',body:{orderId:saleId,copyId}};
+  }
   return orderId.startsWith('phone:')?{url:'/api/phone-printing',body:{phoneOrderId:orderId.slice(6)}}:{url:'/api/printing',body:{orderId}};
 }
 export function pendingSalePrints(storage: PrintStorage, checkoutKey: string): string[] {

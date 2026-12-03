@@ -28,9 +28,9 @@ import PrintDispatch from './PrintDispatch';
 import PagerPicker from './PagerPicker';
 import PhoneOrders,{PhoneOrderContact} from './PhoneOrders';
 import {beginPhoneRequest,canPrintPhoneOrder,completePhoneRequest,getPhoneOrder,readPhoneRequest,submitPhoneRequest,validPhoneContact,withPhoneLock,type PhoneOrder,type PhoneRequest,type PhoneReturn} from '@/lib/phone-orders';
-import { printSavedShift } from '@/lib/shift-printing';
+import { dispatchSavedShift, printSavedShift, type ShiftPrintStatus } from '@/lib/shift-printing';
 import { confirmClosingPrints } from '@/lib/closing-print-check';
-import { printHistoricalReceipt } from '@/lib/receipt-reprint';
+import { dispatchHistoricalReceipt, printHistoricalReceipt } from '@/lib/receipt-reprint';
 import './printing.css';
 import { rememberSalePrint,rememberPhonePrint } from '@/lib/sale-printing';
 import type { ShiftReport } from '@/lib/shift';
@@ -47,6 +47,14 @@ import {
 
 // DENOMINACIONES DE DINERO
 const DENOMINATIONS = [1000, 500, 200, 100, 50, 20, 10, 5, 2, 1, 0.50];
+
+function retainCutPrintIntent(smoothies: boolean, actor: string) {
+  if (!smoothies) return undefined;
+  return (report: ShiftReport) => {
+    try { rememberSalePrint(localStorage, `mi_cafe_checkout_review:${actor}`, { id: `shift:${report.id}`, ticket_number: report.id }); }
+    catch { /* The saved cut remains available in Historial de Cortes. */ }
+  };
+}
 
 export default function POSPage({appearance='workspace',clipEnabled=false,smoothies=false}:{appearance?:'owner'|'prototype'|'workspace';clipEnabled?:boolean;smoothies?:boolean}={}) {
   const { items, addItem, removeItem, replaceItem, updateQuantity, getTotal, clearCart,
@@ -142,6 +150,8 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
   const [showApertura, setShowApertura] = useState(false);
   const [showCierre, setShowCierre] = useState(false);
   const [savedExit, setSavedExit] = useState<'close' | 'handoff' | null>(null);
+  const [savedCutPrint, setSavedCutPrint] = useState<(ShiftPrintStatus & { id: string }) | null>(null);
+  const activeCutPrint = useRef<{ owner: string; id: string } | null>(null);
   const [closeCheck, setCloseCheck] = useState<{ register: string; action: 'close' | 'handoff'; error: string } | null>(null);
   const [preparingNextShift, setPreparingNextShift] = useState(false);
   const nextShiftLoad = useRef(false);
@@ -216,7 +226,7 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
       checkoutInFlight.current = false;
       shiftSummary.current = null;
       setExpenses([]); setShowCierre(false); setExpenseError(null); setSavingExpense(false); setIsClosingShift(false);
-      shiftSaved.current = false; setSavedExit(null); setCloseCheck(null); setLogoutError(false);
+      shiftSaved.current = false; setSavedExit(null); setSavedCutPrint(null); setCloseCheck(null); setLogoutError(false);
       useCartStore.getState().clearCart(); setActiveCustomer(null); setCheckoutReview(null);
       setIsProcessingCheckout(false); setShowCheckoutModal(false); setShowPostSaleModal(false); setSelectedProduct(null); setSelectedFamilyId(null); setSavedSale(null);
       setPhonePending(null);setPhoneError('');setPhoneBusy(false);phoneInFlight.current=false;setShowPhoneContact(false);setShowPhoneOrders(false);setSelectedPhoneOrder(null);setSavedPhone(null);setPhonePrintId('');setPhonePrintNotice('');
@@ -233,6 +243,19 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
     };
   }, [router]);
 
+  const requestCutPrint = useCallback(async (owner: string, id: string) => {
+    if (activeCutPrint.current?.owner === owner && activeCutPrint.current.id === id) return;
+    const request = { owner, id };
+    activeCutPrint.current = request;
+    setSavedCutPrint({ id, message: 'Enviando el corte a la impresora…', canCheckAgain: false });
+    const finish = (status: ShiftPrintStatus) => {
+      if (draftOwner.current === owner && activeCutPrint.current === request) setSavedCutPrint({ id, ...status });
+    };
+    try { finish(await dispatchSavedShift(id, { storage: localStorage, checkoutKey: checkoutReviewKey.current })); }
+    catch { finish({ message: 'El corte se guardó. No se pudo comprobar su impresión.', canCheckAgain: true }); }
+    finally { if (activeCutPrint.current === request) activeCutPrint.current = null; }
+  }, []);
+
   const loadPOS = useCallback(async (signal: AbortSignal) => {
     const { data: { user }, error: authError } = await withDeadline(() => supabase.auth.getUser(), { signal });
     if (authError) throw authError;
@@ -241,8 +264,9 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
     const profile = await supabase.from('profiles').select('full_name,role,is_active').eq('id',user.id).abortSignal(signal).single();
     if (profile.error || !profile.data?.is_active || !['admin','cashier','barista'].includes(profile.data.role)) throw new Error('Tu perfil no tiene acceso o falta actualizar la base de datos.');
     await recoverPendingExpenses(supabase, localStorage, user.id);
-    await recoverShiftClose(supabase, localStorage, user.id);
-    await recoverDrawerRequest(supabase, localStorage, user.id, 'handoff');
+    const retainCut = retainCutPrintIntent(smoothies, user.id);
+    const recoveredClose = await recoverShiftClose(supabase, localStorage, user.id, retainCut);
+    const recoveredHandoff = await recoverDrawerRequest(supabase, localStorage, user.id, 'handoff', retainCut);
     await recoverDrawerRequest(supabase, localStorage, user.id, 'accept');
     const drawer = await loadDrawerStatus(supabase, signal);
     const [catalog, extras, shift, inventory] = await Promise.all([
@@ -254,8 +278,8 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
     for (const result of [catalog, extras, shift]) if (result.error) throw result.error;
     if (shift.data && !shift.data.exchange_rate) throw new Error('El turno anterior requiere conciliación antes de usar esta versión.');
     const summary = shift.data ? await restoreShiftExpenses(supabase, localStorage, user.id, shift.data.id, signal) : null;
-    return { user, drawer, profile:profile.data, products:(catalog.data || []).map(row => ({...catalogProduct(row),inventory:inventory.get(row.id)})), extras:(extras.data || []) as ExtraRow[], shift:shift.data, summary };
-  }, [sessionActor]);
+    return { user, drawer, profile:profile.data, products:(catalog.data || []).map(row => ({...catalogProduct(row),inventory:inventory.get(row.id)})), extras:(extras.data || []) as ExtraRow[], shift:shift.data, summary, recoveredClose, recoveredHandoff };
+  }, [sessionActor, smoothies]);
   const applyPOS = useCallback((data: Awaited<ReturnType<typeof loadPOS>> | null) => {
     if (!data) { router.replace('/login'); return; }
     if (shiftSaved.current && draftOwner.current === data.user.id && !nextShiftLoad.current) return;
@@ -269,6 +293,7 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
     shiftMemoryKey.current = `mi_cafe_shift:${data.user.id}`;
     shiftSaved.current = false;
     if (nextShiftLoad.current) {
+      activeCutPrint.current = null;
       setBreakdown(DENOMINATIONS.reduce<Record<number, number>>((counts, denomination) => {
         counts[denomination] = 0;
         return counts;
@@ -276,6 +301,7 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
       setDollarsInBox('');
       setCountConfirmed(false);
       setSavedExit(null);
+      setSavedCutPrint(null);
       setLogoutError(false);
     }
     shiftSummary.current = data.summary; setExpenseError(null);
@@ -312,8 +338,17 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
       setExchangeRate(String(data.summary!.exchange_rate));
       setExpenses(data.summary!.expenses); setCashSales(data.summary!.cash_sales);
       setShowApertura(false);
-    } else { setRegisterId(''); setExpenses([]); setCashSales(0); setExchangeRate(data.drawer.rate ? String(data.drawer.rate) : smoothies ? '1' : ''); setShowApertura(true); }
-  }, [router, smoothies]);
+    } else {
+      setRegisterId(''); setExpenses([]); setCashSales(0); setExchangeRate(data.drawer.rate ? String(data.drawer.rate) : smoothies ? '1' : '');
+      const recovered = data.recoveredHandoff?.report ?? data.recoveredClose;
+      if (smoothies && recovered?.id) {
+        shiftSaved.current = true;
+        setShowApertura(false);
+        setSavedExit(data.recoveredHandoff ? 'handoff' : 'close');
+        void requestCutPrint(data.user.id, recovered.id);
+      } else setShowApertura(true);
+    }
+  }, [requestCutPrint, router, smoothies]);
   const { loading, error: loadError, reload: fetchData } = useResource(loadPOS, null, applyPOS);
 
   useEffect(() => {
@@ -499,16 +534,22 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
       let summary = await loadShiftSummary(supabase, register);
       if (draftOwner.current !== owner) return;
       let handoffConfirmed = false;
+      let recovered: ShiftReport | null = null;
       if (hasPendingClose(owner, action)) {
+        const retainCut = retainCutPrintIntent(smoothies, owner);
         // Use the original request when the first response was lost.
-        if (action === 'handoff') handoffConfirmed = !!await recoverDrawerRequest(supabase, localStorage, owner, 'handoff');
-        else await recoverShiftClose(supabase, localStorage, owner);
+        if (action === 'handoff') {
+          const existing = await recoverDrawerRequest(supabase, localStorage, owner, 'handoff', retainCut);
+          handoffConfirmed = Boolean(existing);
+          recovered = existing?.report ?? null;
+        } else recovered = await recoverShiftClose(supabase, localStorage, owner, retainCut);
         summary = await loadShiftSummary(supabase, register);
       }
       if (draftOwner.current !== owner) return;
       if (summary.status === 'closed') {
         finishClose(handoffConfirmed ? 'handoff' : 'close');
-        if (handoffConfirmed) await handleLogout();
+        if (smoothies && recovered?.id) void requestCutPrint(owner, recovered.id);
+        if (handoffConfirmed && !smoothies) await handleLogout();
       } else {
         shiftSummary.current = summary;
         if (smoothies) {
@@ -545,15 +586,21 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
     closingShift.current = true;
     setIsClosingShift(true);
     // Reserve the popup during the user click; do not print an unsaved close.
-    const printWindow = openPrintWindow();
+    const printWindow = smoothies ? null : openPrintWindow();
     try {
       if(!await confirmClosingPrints()){printWindow?.close();return;}
-      const report = closeAction === 'handoff' ? await beginDrawerHandoff(supabase, localStorage, owner, summary, countedCash, handoffTarget) : await closeShift(supabase, localStorage, owner, summary, countedCash);
+      const retainCut = retainCutPrintIntent(smoothies, owner);
+      const report = closeAction === 'handoff'
+        ? await beginDrawerHandoff(supabase, localStorage, owner, summary, countedCash, handoffTarget, retainCut)
+        : await closeShift(supabase, localStorage, owner, summary, countedCash, retainCut);
       if (draftOwner.current !== owner) { printWindow?.close(); return; }
       finishClose(closeAction);
-      try { if (printWindow) printZReport(printWindow, report); }
+      try {
+        if (smoothies) void requestCutPrint(owner, report.id);
+        else if (printWindow) printZReport(printWindow, report);
+      }
       catch { printWindow?.close(); alert('El corte se guardó, pero no se pudo abrir la impresión.'); }
-      if (closeAction === 'handoff') await handleLogout();
+      if (closeAction === 'handoff' && !smoothies) await handleLogout();
     } catch (error) {
       printWindow?.close();
       if (draftOwner.current !== owner || shiftSaved.current) return;
@@ -867,10 +914,19 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
 
   // Reimprime por folio o recupera el último ticket.
   const reprintHistoricalTicket = async (ticketNum?: string) => {
+    const selector = ticketNum ? { ticketNumber: ticketNum.replace(/^0+(?=\d)/, '') } : {};
+    if (smoothies) {
+      try {
+        const message = await dispatchHistoricalReceipt(selector);
+        setTicketSearchTerm('');
+        alert(message);
+      } catch (error) { alert(errorMessage(error)); }
+      return;
+    }
     const target = openPrintWindow();
     if (!target) return;
     try {
-      await printHistoricalReceipt(target, ticketNum ? { ticketNumber: ticketNum.replace(/^0+(?=\d)/, '') } : {});
+      await printHistoricalReceipt(target, selector);
       setTicketSearchTerm('');
     } catch (error) { alert('Error: ' + errorMessage(error)); }
   };
@@ -1134,10 +1190,12 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
       {savedExit && <WorkspaceDialog title={savedExit === 'handoff' ? 'Entrega guardada' : 'Caja cerrada'} className="pos-shift-closed">
         <div className="workspace-dialog-content">
           <p>{savedExit === 'handoff' ? 'El siguiente cajero debe entrar y confirmar el efectivo recibido.' : 'El corte se guardó. Puedes abrir otro turno con tu cuenta.'}</p>
+          {savedCutPrint && <p role="status">{savedCutPrint.message}</p>}
           {preparingNextShift ? <p role="status">Consultando el estado de la caja…</p> : loadError && <p role="alert">{loadError}</p>}
           {logoutError && <p role="alert">No se pudo cerrar la sesión. Revisa la conexión y vuelve a intentar.</p>}
         </div>
         <footer>
+          {savedCutPrint?.canCheckAgain && <button type="button" onClick={() => void requestCutPrint(draftOwner.current, savedCutPrint.id)}>Comprobar impresión del corte</button>}
           <button type="button" disabled={signingOut || preparingNextShift} onClick={() => void handleLogout()}>{signingOut ? 'Cerrando sesión…' : logoutError ? 'Reintentar salir' : 'Cerrar sesión'}</button>
           {savedExit === 'close' && <button type="button" className="workspace-primary" disabled={signingOut || preparingNextShift}
             onClick={() => void handlePrepareNextShift()}>Abrir nuevo turno</button>}

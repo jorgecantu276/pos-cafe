@@ -3,9 +3,18 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { ChevronDown, Printer } from 'lucide-react';
 import { forgetSalePrint, pendingSalePrints, printRequestTarget, type PrintAudience, type SalePrintJob } from '@/lib/sale-printing';
+import { hasActiveShiftPrint } from '@/lib/shift-printing';
 
 interface Reply { mode: 'mock' | 'windows'; jobs: SalePrintJob[]; canManage?: boolean; expectedCopies?:1|2|3 }
 const labels = { customer: 'Ticket del cliente', barista: 'Etiquetas del barista', desserts:'Comanda de postres' };
+const retryLabels = { customer: 'cliente', barista: 'barra', desserts: 'postres' };
+function printLabel(job: SalePrintJob, retry = false) {
+  if (job.orderId.startsWith('shift:')) return retry ? 'corte' : 'Corte de caja';
+  if (job.orderId.startsWith('shift-copy:')) return retry ? 'copia del corte' : 'Copia del corte';
+  if (job.orderId.startsWith('shift-copy:')) return retry ? 'reimpresión de corte' : 'Reimpresión de corte';
+  if (job.orderId.startsWith('receipt-copy:')) return retry ? 'reimpresión' : 'Reimpresión de ticket';
+  return (retry ? retryLabels : labels)[job.audience];
+}
 const stateLabels: Record<SalePrintJob['state'], string> = {
   queued: 'En espera', preparing: 'Preparando impresión…', submitting: 'Enviando…',
   submitted: 'Enviado a Windows', blocked: 'Impresión detenida', uncertain: 'Salida por comprobar', cancelled: 'Cancelado',
@@ -59,7 +68,7 @@ export default function PrintDispatch({ checkoutKey, latestOrderId }: { checkout
         const pending = new Set(pendingSalePrints(localStorage, checkoutKey));
         for (const job of result.jobs) if (job.state === 'queued' || job.state === 'preparing') pending.add(job.orderId);
         // Independent orders can finish while another printer is slow.
-        const outcomes = await Promise.allSettled([...pending].map(async orderId => {
+        const outcomes = await Promise.allSettled([...pending].filter(orderId => !hasActiveShiftPrint(orderId)).map(async orderId => {
           const sent = await request(orderId);
           if (sent.jobs.length === (sent.expectedCopies??2)) forgetSalePrint(localStorage, checkoutKey, orderId);
         }));
@@ -98,9 +107,9 @@ export default function PrintDispatch({ checkoutKey, latestOrderId }: { checkout
     <div className="print-dispatch-body" role="region" aria-label="Detalles de impresión" style={{'--print-panel-top':`${panelPosition.top}px`,'--print-panel-right':`${panelPosition.right}px`,'--print-panel-height':`${panelPosition.height}px`} as CSSProperties}>
       {error && <><p role="alert">No se pudo comprobar la impresión.</p><details><summary>Detalles</summary><p>{error}</p></details></>}
       {shown.map(job => <div className="print-dispatch-job" key={`${job.orderId}:${job.audience}`}>
-        <strong>#{job.ticket} · {labels[job.audience]}</strong><p>{stateLabels[job.state]}</p>
+        <strong>#{job.ticket} · {printLabel(job)}</strong><p>{stateLabels[job.state]}</p>
         {['blocked','uncertain'].includes(job.state) && <details><summary>Detalles de impresión</summary><p>{job.queue}</p><p>{job.message}</p></details>}
-        {job.state === 'blocked' && <button disabled={busy} onClick={() => { void refresh.current(job.orderId, job.audience); }}>Reintentar {job.audience === 'customer' ? 'cliente' : job.audience==='desserts'?'postres':'barra'}</button>}
+        {job.state === 'blocked' && <button disabled={busy} onClick={() => { void refresh.current(job.orderId, job.audience); }}>Reintentar {printLabel(job, true)}</button>}
         {['uncertain', 'submitting'].includes(job.state) && <p>Revisa el papel y la cola de Windows antes de imprimir otra copia. Si hay dudas, avisa al responsable.</p>}
       </div>)}
       {!shown.length && !error && <p>{mode ? 'Sin impresiones pendientes.' : 'Comprobando impresión…'}</p>}

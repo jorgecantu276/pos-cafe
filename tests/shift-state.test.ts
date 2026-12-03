@@ -106,7 +106,15 @@ test('closing timeout preserves the exact count and preview; refresh recovers it
   const api=client((name,p)=>{assert.equal(name,'pos_close_shift');requests.push(structuredClone(p));return lost?{data:null,error:{message:'Lost close response'}}:{data:report,error:null};});
   await assert.rejects(closeShift(api,s.value,'a',initial(),1245),/Lost close response/);
   const original=s.value.getItem(closeRequestKey('a'));assert.ok(original);
-  lost=false;await recoverShiftClose(api,s.value,'a');assert.deepEqual(requests[0],requests[1]);assert.equal(s.map.size,0);
+  lost = false;
+  const recovered = await recoverShiftClose(api, s.value, 'a', saved => {
+    assert.equal(s.value.getItem(closeRequestKey('a')), original);
+    s.value.setItem('print-intent', saved.id);
+  });
+  assert.deepEqual(recovered, report);
+  assert.deepEqual(requests[0], requests[1]);
+  assert.equal(s.value.getItem('print-intent'), report.id);
+  assert.equal(s.value.getItem(closeRequestKey('a')), null);
   s.value.setItem(expenseRequestKey('a'),'pending');await assert.rejects(closeShift(api,s.value,'a',initial(),1245),/gasto pendiente/);
 });
 

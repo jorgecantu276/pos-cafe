@@ -364,6 +364,8 @@ try {
     await page.screenshot({ path: path.join(artifacts, 'POS Smoothies - Cobro por folio.png') });
     await page.getByRole('button', { name: 'Nueva venta' }).click();
     if (audit) {
+      let nativePopups = 0;
+      page.on('popup', () => { nativePopups++; });
       await page.getByRole('button', { name: 'Terminar turno' }).click();
       const closing = page.getByRole('dialog', { name: 'Cierre de caja' });
       await closing.getByLabel('Concepto del gasto').fill('Vasos de prueba');
@@ -376,49 +378,88 @@ try {
       await closing.getByRole('checkbox', { name: /Terminé de contar/ }).check();
       assert.ok(await closing.getByText('Caja Cuadrada').isVisible());
       const closeResponse = page.waitForResponse(response => response.url().endsWith('/rpc/pos_close_shift'));
+      const cutResponse = page.waitForResponse(response => new URL(response.url()).pathname === '/api/shift-printing');
       page.on('dialog', dialog => dialog.type() === 'confirm' ? dialog.accept() : dialog.dismiss());
       await closing.getByRole('button', { name: 'Confirmar cierre' }).click();
       assert.equal((await closeResponse).status(), 200);
       await closing.waitFor({ state: 'hidden' });
+      const cut = await cutResponse;
+      assert.equal(cut.status(), 200, await cut.text());
+      const cutRequest = cut.request().postDataJSON();
+      const cutResult = await cut.json();
+      assert.deepEqual(cutResult.jobs.map(job => [job.orderId, job.audience, job.state]),
+        [[`shift:${cutRequest.shiftId}`, 'customer', 'submitted']]);
+      await page.getByText('Corte registrado en la cola de prueba.', { exact: true }).waitFor();
+      const repeatPrint = (pathname, payload) => page.evaluate(async ({ pathname, payload }) => {
+        const response = await fetch(pathname, {
+          method: 'POST', headers: { 'Content-Type': 'application/json', 'x-pos-print': '1' },
+          body: JSON.stringify(payload),
+        });
+        return { status: response.status, body: await response.json() };
+      }, { pathname, payload });
+      const cutRepeat = await repeatPrint('/api/shift-printing', cutRequest);
+      assert.equal(cutRepeat.status, 200);
+      assert.equal(cutRepeat.body.jobs[0].orderId, cutResult.jobs[0].orderId);
+      assert.equal(cutRepeat.body.jobs[0].attempts, 1);
       assert.equal(ok(await admin.rpc('pos_drawer_status')).active, null);
       await page.goto(`${base}/admin/cortes`);
       await page.getByText('No hay un turno abierto', { exact: true }).waitFor();
       assert.equal((await stack.db.query('select count(*)::int as n from public.shifts')).rows[0].n, 1);
+      const cutCopyResponse = page.waitForResponse(response => new URL(response.url()).pathname === '/api/shift-printing');
+      await page.getByRole('button', { name: /^Reimprimir corte de / }).click();
+      const cutCopyReply = await cutCopyResponse;
+      assert.equal(cutCopyReply.status(), 200, await cutCopyReply.text());
+      const cutCopyRequest = cutCopyReply.request().postDataJSON();
+      const cutCopyId = `shift-copy:${cutRequest.shiftId}:${cutCopyRequest.copyId}`;
+      assert.deepEqual((await cutCopyReply.json()).jobs.map(job => [job.orderId, job.audience, job.state]),
+        [[cutCopyId, 'customer', 'submitted']]);
+      await page.getByText('Copia del corte registrada en la cola de prueba.', { exact: true }).waitFor();
+      const cutCopyRepeat = await repeatPrint('/api/shift-printing', cutCopyRequest);
+      assert.equal(cutCopyRepeat.status, 200);
+      assert.equal(cutCopyRepeat.body.jobs[0].orderId, cutCopyId);
+      assert.equal(cutCopyRepeat.body.jobs[0].attempts, 1);
       console.log('PASS: venta mixta, cambio en pesos, gasto y cierre cuadrado con $320 MXN y $4 USD.');
       await page.goto(`${base}/admin/ventas`);
       const folio = String(sale.ticket_number).padStart(4, '0');
       await page.getByText(`#${folio}`, { exact: true }).click();
-      // Observe the real popup and render without sending a job to the test machine.
-      await page.evaluate(() => {
-        const open = window.open.bind(window);
-        window.open = (...args) => {
-          const popup = open(...args);
-          if (popup) popup.print = () => { popup.document.body.dataset.reprintReady = 'true'; };
-          return popup;
-        };
-      });
-      const popupEvent = page.waitForEvent('popup');
-      const receiptResponse = page.waitForResponse(response => new URL(response.url()).pathname === '/api/receipts');
+      const receiptResponse = page.waitForResponse(response => new URL(response.url()).pathname === '/api/receipts'
+        && response.request().method() === 'POST');
       await page.getByRole('button', { name: 'Reimprimir ticket', exact: true }).click();
-      const [popup, response] = await Promise.all([popupEvent, receiptResponse]);
-      assert.equal(response.status(), 200);
+      const response = await receiptResponse;
+      assert.equal(response.status(), 200, await response.text());
       const receipt = await response.json();
-      assert.equal(receipt.source, 'stored');
-      assert.equal(receipt.document.nonFiscal, true);
-      assert.equal(receipt.document.receiptLayout, 'lumma-fresh-v1');
-      const copy = popup.locator('body[data-reprint-ready=true]');
-      await copy.waitFor();
-      const printed = await copy.innerText();
-      assert.match(printed, /REIMPRESIÓN[\s\S]*Lumma Fresh/);
-      assert.match(printed, /Recibido \$100\.00 MXN/);
-      assert.match(printed, /Cambio\s+\$10\.50 MXN/);
-      assert.doesNotMatch(printed, /USD|RFC|datos fiscales/);
-      await popup.close();
+      const receiptRequest = response.request().postDataJSON();
+      const copyId = `receipt-copy:${sale.id}:${receiptRequest.copyId}`;
+      assert.deepEqual(receipt.jobs.map(job => [job.orderId, job.audience, job.state]), [[copyId, 'customer', 'submitted']]);
+      await page.getByText('Copia registrada en impresión de prueba.', { exact: true }).waitFor();
+      const reprintRepeat = await repeatPrint('/api/receipts', receiptRequest);
+      assert.equal(reprintRepeat.status, 200);
+      assert.equal(reprintRepeat.body.jobs[0].orderId, copyId);
+      assert.equal(reprintRepeat.body.jobs[0].attempts, 1);
       const journal = new DatabaseSync(path.join(portableHome, 'impresion', 'mock-jobs.sqlite'), { readOnly: true });
       try {
         assert.equal(journal.prepare('select count(*) as n from jobs where order_id=?').get(sale.id).n, 2);
+        const job = journal.prepare("select document, attempts from jobs where order_id=? and audience='customer' and state='submitted'");
+        const shift = job.get(cutResult.jobs[0].orderId);
+        assert.equal(shift.attempts, 1);
+        const slip = JSON.parse(shift.document).sections.flat().join('\n');
+        assert.match(slip, /Corte de caja/i);
+        assert.match(slip, /89\.50/);
+        assert.match(slip, /Vasos de prueba/);
+        const shiftCopy = job.get(cutCopyId);
+        assert.equal(shiftCopy.attempts, 1);
+        assert.match(JSON.parse(shiftCopy.document).sections.flat().join('\n'), /REIMPRESIÓN/i);
+        const copy = job.get(copyId);
+        assert.equal(copy.attempts, 1);
+        const printed = JSON.parse(copy.document).sections.flat().join('\n');
+        assert.match(printed, /REIMPRESIÓN/i);
+        assert.match(printed, /Lumma Fresh/);
+        assert.match(printed, /Recibido \$100\.00 MXN/);
+        assert.match(printed, /Cambio\s+\$10\.50 MXN/);
+        assert.doesNotMatch(printed, /USD|RFC|datos fiscales/);
       } finally { journal.close(); }
-      console.log('PASS: installed Ventas reprints the original nonfiscal Lumma Fresh receipt in MXN without a second print-journal entry.');
+      assert.equal(nativePopups, 0);
+      console.log('PASS: the saved cut and explicit nonfiscal MXN reprint use the PC journal, without browser print popups or double submission.');
       await page.goto(`${base}/admin/respaldos`);
       const createBackup = page.getByRole('button', { name: 'Crear respaldo' });
       const backupResponse = page.waitForResponse(response => response.url().endsWith('/api/backups') && response.request().headers()['x-pos-backup'] === '1');
@@ -475,6 +516,10 @@ try {
         const restoredJournal = new DatabaseSync(path.join(printDirectory, 'mock-jobs.sqlite'), { readOnly: true });
         try {
           assert.equal(restoredJournal.prepare("select count(*) as total from jobs where order_id=? and state='submitted'").get(sale.id).total,2);
+          const restoredCopy = restoredJournal.prepare("select attempts from jobs where order_id=? and audience='customer' and state='submitted'");
+          assert.equal(restoredCopy.get(cutResult.jobs[0].orderId).attempts, 1);
+          assert.equal(restoredCopy.get(cutCopyId).attempts, 1);
+          assert.equal(restoredCopy.get(copyId).attempts, 1);
         } finally { restoredJournal.close(); }
         const recovered = createClient(target.config.api, target.config.anon, { auth });
         ok(await recovered.auth.signInWithPassword({ email: 'admin@smoothies.local', password: config.password }));
@@ -488,7 +533,7 @@ try {
           [{ tender_mxn: 40, tender_usd: 3, exchange_rate: 20, change_mxn: 10.5 }]);
         assert.equal((await target.db.query("select count(*)::int as n from public.cash_registers where status='closed'")).rows[0].n, 1);
       } finally { await target.cleanup(); }
-      console.log('PASS: respaldo cifrado restaurado en otra base, con acceso, venta, corte, recetas, conteos, foto idéntica y dos impresiones registradas.');
+      console.log('PASS: respaldo cifrado restaurado en otra base, con acceso, venta, corte, recetas, conteos, foto idéntica y el diario de venta, corte y reimpresión.');
     }
     await page.goto(`${base}/admin`);
     const today = page.getByRole('region', { name: 'Resumen de hoy', exact: true });

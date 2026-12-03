@@ -45,6 +45,10 @@ export async function drawerDatabaseCases(db, connection, ids) {
   const handed=await rpc(winner,'pos_begin_drawer_handoff',handoffKey,handoff);
   equal(Number(handed.report.difference),-5);
   equal(await rpc(winner,'pos_begin_drawer_handoff',handoffKey,handoff),handed);
+  const cut=(await winner.query('select pos_closed_shift($1) r',[handed.report.id])).rows[0].r;
+  equal(cut.cashier_id,owner);equal(Number(cut.counted_cash),145);equal(cut.closed_at!=null,true);
+  equal((await admin.query('select pos_closed_shift($1) r',[handed.report.id])).rows[0].r,cut);
+  await deny(loser,'select pos_closed_shift($1)',[handed.report.id]);
   equal((await status(loser)).active,null);equal((await status(loser)).handoff.delivered,145);
   await deny(winner,'select pos_open_shift($1,145,20)',[randomUUID()]);
   await deny(loser,'select pos_open_shift($1,145,20)',[randomUUID()]);

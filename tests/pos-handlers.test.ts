@@ -7,9 +7,9 @@ import { CheckoutRejected, checkoutPayload, executeCheckout, readCheckoutReview,
 import { errorMessage, extraAppliesToProduct, isSmoothie, productAvailable, validPagerNumber, type WizardStep } from '../lib/pos-types';
 import {withDeadline} from '../lib/request-deadline';
 import {isDefinitiveWriteRejection} from '../lib/write-outcome';
-import {savedShiftHtml} from '../lib/shift-printing';
+import {dispatchSavedShift,hasActiveShiftPrint,savedShiftHtml} from '../lib/shift-printing';
 import {confirmClosingPrints} from '../lib/closing-print-check';
-import { rememberSalePrint } from '../lib/sale-printing';
+import { pendingSalePrints, rememberSalePrint } from '../lib/sale-printing';
 import {beginPhoneRequest,completePhoneRequest,getPhoneOrder,phoneRequestKey,readPhoneRequest,submitPhoneRequest,validPhoneContact,type PhoneOrder,type PhoneRequest} from '../lib/phone-orders';
 import { createCartStore,customizeProduct, useCartStore, type CartItem } from '../store/useCartStore';
 import {bindCartDraft,cartDraftKey} from '../lib/cart-draft';
@@ -113,6 +113,60 @@ test('closing-slip reprints use the stored cashier, dates and count rather than 
   assert.match(html,/REIMPRESIÓN/);assert.match(html,/Ana &lt;caja&gt;/);assert.match(html,/2026/);assert.match(html,/\$140\.00/);assert.match(html,/\$-5\.00/);
 });
 
+test('cut printing sends the saved shift identity and respects the queue result', async () => {
+  const original = globalThis.fetch;
+  const id = '00000000-0000-4000-8000-000000000001';
+  let state = 'blocked', calls = 0;
+  globalThis.fetch = async (url, options) => {
+    calls++;
+    assert.equal(url, '/api/shift-printing');
+    assert.equal(options?.method, 'POST');
+    assert.equal(new Headers(options?.headers).get('X-Pos-Print'), '1');
+    assert.deepEqual(JSON.parse(String(options?.body)), { shiftId: id });
+    return Response.json({ mode: 'mock', jobs: [{ orderId: `shift:${id}`, audience: 'customer', state }] });
+  };
+  try {
+    assert.equal((await dispatchSavedShift(id)).canCheckAgain, true);
+    state = 'uncertain';
+    assert.equal((await dispatchSavedShift(id)).canCheckAgain, false);
+    state = 'submitted';
+    assert.deepEqual(await dispatchSavedShift(id), {
+      message: 'Corte registrado en la cola de prueba.', canCheckAgain: false,
+    });
+    assert.equal(calls, 3);
+  } finally { globalThis.fetch = original; }
+});
+
+test('the cut outbox recovers a lost print response with the same saved report identity', async () => {
+  const original = globalThis.fetch;
+  const id = '00000000-0000-4000-8000-000000000001';
+  const orderId = `shift:${id}`;
+  const items = new Map<string, string>();
+  const outbox = { checkoutKey: 'cashier-print', storage: {
+    get length() { return items.size; },
+    key: (index: number) => [...items.keys()][index] ?? null,
+    getItem: (key: string) => items.get(key) ?? null,
+    setItem: (key: string, value: string) => { items.set(key, value); },
+    removeItem: (key: string) => { items.delete(key); },
+  } };
+  let calls = 0;
+  globalThis.fetch = async (_url, options) => {
+    assert.equal(hasActiveShiftPrint(orderId), true);
+    assert.deepEqual(pendingSalePrints(outbox.storage, outbox.checkoutKey), [orderId]);
+    assert.deepEqual(JSON.parse(String(options?.body)), { shiftId: id });
+    if (++calls === 1) throw new Error('Connection interrupted');
+    return Response.json({ mode: 'mock', jobs: [{ orderId, audience: 'customer', state: 'submitted' }] });
+  };
+  try {
+    await assert.rejects(dispatchSavedShift(id, outbox), /interrupted/);
+    assert.equal(hasActiveShiftPrint(orderId), false);
+    assert.deepEqual(pendingSalePrints(outbox.storage, outbox.checkoutKey), [orderId]);
+    await dispatchSavedShift(id, outbox);
+    assert.deepEqual(pendingSalePrints(outbox.storage, outbox.checkoutKey), []);
+    assert.equal(calls, 2);
+  } finally { globalThis.fetch = original; }
+});
+
 test('a cashier can stop closing when unfinished printing needs attention',async()=>{
   const original=globalThis.fetch;const notices:string[]=[];
   globalThis.fetch=async()=>new Response(JSON.stringify({jobs:[{state:'blocked'}]}),{status:200});
@@ -123,7 +177,7 @@ test('a cashier can stop closing when unfinished printing needs attention',async
 // Exercise the actual page handlers with browser/network dependencies replaced;
 // no request reaches Supabase and no print dialog is opened by these checks.
 function handler(name: string, context: Record<string, unknown>, file='../app/register/Register.tsx'): (...args: unknown[]) => unknown {
-  context = { clipEnabled:false,pagerNumber:1,validPagerNumber,phonePending:null,phoneBusy:false,phoneError:'',phoneOrder:false,selectedPhoneOrder:null,setSelectedPhoneOrder:()=>{},readPhoneRequest,readCheckoutReview,setCheckoutReview:()=>{},draftOwner:{current:'test-user'},ClipPaymentPending,catalogStale:false, withDeadline,isDefinitiveWriteRejection,setCountConfirmed:()=>{},setCustomerSearchError:()=>{},setCustomerSearching:()=>{},countConfirmed:true,confirm:()=>true,confirmClosingPrints:async()=>true, errorMessage, withCheckoutLock:async (_key:string, action:()=>Promise<unknown>)=>action(), ...context };
+  context = { smoothies:false,clipEnabled:false,pagerNumber:1,validPagerNumber,phonePending:null,phoneBusy:false,phoneError:'',phoneOrder:false,selectedPhoneOrder:null,setSelectedPhoneOrder:()=>{},readPhoneRequest,readCheckoutReview,setCheckoutReview:()=>{},draftOwner:{current:'test-user'},ClipPaymentPending,catalogStale:false, withDeadline,isDefinitiveWriteRejection,setCountConfirmed:()=>{},setCustomerSearchError:()=>{},setCustomerSearching:()=>{},countConfirmed:true,confirm:()=>true,confirmClosingPrints:async()=>true, errorMessage, withCheckoutLock:async (_key:string, action:()=>Promise<unknown>)=>action(), ...context };
   const source=ts.createSourceFile('page.tsx',readFileSync(new URL(file,import.meta.url),'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
   let body='';
   function visit(node: ts.Node) {
@@ -476,6 +530,7 @@ test('a confirmed close leaves sign-out optional; retrying sign-out never saves 
     shiftSaved,closingShift:{current:false},expenseInFlight:{current:false},expenseError:null,shiftSummary:{current:{}},
     countedCash:1520,breakdown:{500:3,20:1},parseAmount:Number,dollarsInBox:'',items:[],closeAction:'close',difference:0,
     supabase:{},localStorage:{},setIsClosingShift:()=>{},alert:assert.fail,setRegisterId:()=>{},
+    retainCutPrintIntent:()=>undefined,
     closeShift:async()=>{saves++;return {final_balance:1520};},
     openPrintWindow:()=>{dialogs++;return {close:()=>{}};},printZReport:()=>{prints++;},
     finishClose,handleLogout:logout,
@@ -488,6 +543,36 @@ test('a confirmed close leaves sign-out optional; retrying sign-out never saves 
   await logout();
   assert.equal(exitError,false);assert.equal(redirects,1);
   assert.deepEqual({saves,prints,dialogs,logouts},{saves:1,prints:1,dialogs:1,logouts:2});
+});
+
+test('Smoothies sends exactly one cut to its printer after saving, without opening a print window', async () => {
+  const shiftSaved = { current: false };
+  const events: string[] = [];
+  const close = handler('handleSaveAndClose', {
+    smoothies: true, shiftSaved, closingShift:{current:false}, expenseInFlight:{current:false}, expenseError:null,
+    shiftSummary:{current:{}}, countedCash:100, breakdown:{100:1}, parseAmount:Number, dollarsInBox:'',
+    items:[], closeAction:'close', difference:0, supabase:{}, localStorage:{}, setIsClosingShift:()=>{},
+    setShowCierre:()=>{}, setCloseCheck:()=>{}, alert:assert.fail,
+    openPrintWindow:()=>assert.fail('Smoothies must not open the native print dialog'),
+    retainCutPrintIntent: (enabled: boolean, owner: string) => {
+      assert.equal(enabled, true);
+      assert.equal(owner, 'test-user');
+      return (report: { id: string }) => { assert.equal(report.id, 'saved-cut'); events.push('retain'); };
+    },
+    closeShift:async (_client: unknown, _storage: unknown, _owner: string, _summary: unknown, _cash: number, onSaved: (report: { id: string }) => void)=>{
+      events.push('save');
+      const report = { id: 'saved-cut' };
+      onSaved(report);
+      return report;
+    },
+    finishClose:()=>{events.push('confirm');shiftSaved.current=true;},
+    requestCutPrint:async (owner:string,id:string)=>{
+      assert.equal(owner,'test-user');assert.equal(id,'saved-cut');events.push('print');
+    },
+  });
+  await close();
+  await close();
+  assert.deepEqual(events, ['save','retain','confirm','print']);
 });
 
 test('actual closing handler loads one authoritative summary and preserves the dialog on failed reads',async()=>{

@@ -69,7 +69,7 @@ $ownedProxyRemoved = $false
 $ownedContextRemoved = $false
 $imageCacheProof = $null
 $requiredChecks = @('zip-build-equality','complete-file-index','exact-zip-install','private-config','launch-reuse','browser-offline','json-import',
-    'opening-counts','photos','private-recipes','extra-scope','weekly-special','cash-sale','closing','gzip','backup-attachment','full-restore','signed-live-update','docker-restart','installer-repair',
+    'opening-counts','photos','private-recipes','extra-scope','weekly-special','cash-sale','peso-change-before-payment','closing','stored-nonfiscal-reprint','saved-cut-pc-print','gzip','backup-attachment','full-restore','signed-live-update','docker-restart','installer-repair',
     'external-ciphertext-copy','external-copy-failure-local-preserved','external-copy-restart-retry')
 
 function ConvertTo-SafeRehearsalDiagnostic {

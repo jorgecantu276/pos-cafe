@@ -10,7 +10,8 @@ import { useResource } from '@/lib/use-resource';
 import {useDebouncedValue} from '@/lib/use-debounced-value';
 import LoadFailure from '@/app/LoadFailure';
 import { openPrintWindow } from '@/lib/printing';
-import { printHistoricalReceipt } from '@/lib/receipt-reprint';
+import { dispatchHistoricalReceipt, printHistoricalReceipt } from '@/lib/receipt-reprint';
+import { posProfile } from '@/lib/pos-profile';
 import { ReportFilters, ReportPagination } from '../ReportControls';
 import { loadReport, reportParams, reportQuery, reportMoney, reportDate, reportPeriod, type SalesReport } from '@/lib/reports';
 import { isCanceled } from '@/lib/shift';
@@ -31,6 +32,8 @@ export default function VentasPage() {
   // 🟢 ESTADOS PARA EL MODAL DE DETALLE DE ORDEN
   const [selectedOrder, setSelectedOrder] = useState<Sale | null>(null);
   const [isCanceling, setIsCanceling] = useState(false);
+  const [isReprinting, setIsReprinting] = useState(false);
+  const [printNotice, setPrintNotice] = useState<{ orderId: string; message: string } | null>(null);
 
   const loadOrders = useCallback((signal: AbortSignal) => loadReport<SalesReport>(supabase, 'pos_sales_report', {
     ...reportParams(query), p_search: search,
@@ -59,6 +62,14 @@ export default function VentasPage() {
 
   // 🟢 FUNCIÓN PARA REIMPRIMIR TICKET
   const handleReprintTicket = async (order: Sale) => {
+    if (posProfile.id === 'smoothies') {
+      setIsReprinting(true);
+      setPrintNotice(null);
+      try { setPrintNotice({ orderId: order.id, message: await dispatchHistoricalReceipt({ orderId: order.id }) }); }
+      catch (error) { setPrintNotice({ orderId: order.id, message: errorMessage(error) }); }
+      finally { setIsReprinting(false); }
+      return;
+    }
     const target = openPrintWindow();
     if (!target) return;
     try { await printHistoricalReceipt(target, { orderId: order.id }); }
@@ -100,7 +111,8 @@ export default function VentasPage() {
         <details className="workspace-sales-details"><summary>Desglose</summary><p>{report.summary.pending} pendientes · {report.summary.cancelled} canceladas · Ticket promedio {reportMoney(report.summary.average)}</p><div>{report.payments.map(payment => <p key={payment.name}>{payment.name}: {reportMoney(payment.total)}</p>)}</div><p>Ventas pagadas en MXN; no incluye cancelaciones.</p><p>Actualizado {reportDate(report.captured_at)} · Matamoros</p></details>
       </>}
       {selectedOrder && <AdminDialog title={`Ticket #${String(selectedOrder.ticket_number ?? selectedOrder.id.split('-')[0]).padStart(4, '0')}`} onClose={() => setSelectedOrder(null)} busy={isCanceling} footer={<div className="ticket-actions">
-        <button type="button" disabled={isCanceling} onClick={() => void handleReprintTicket(selectedOrder)} className="admin-primary-button"><Printer size={20}/>Reimprimir ticket</button>
+        {printNotice?.orderId === selectedOrder.id && <p role="status">{printNotice.message}</p>}
+        <button type="button" disabled={isCanceling || isReprinting} onClick={() => void handleReprintTicket(selectedOrder)} className="admin-primary-button"><Printer size={20}/>{isReprinting ? 'Enviando copia…' : 'Reimprimir ticket'}</button>
         {selectedOrder.status === 'completed' && <button type="button" disabled={isCanceling} onClick={() => void handleCancelOrder()} className="admin-danger-button">{isCanceling ? <Loader2 className="animate-spin" size={20}/> : <Ban size={20}/>} {isCanceling ? 'Cancelando…' : 'Cancelar venta'}</button>}
         <Link className="workspace-admin-text-action" href="/admin/impresion">Revisar impresión pendiente</Link>
       </div>}>

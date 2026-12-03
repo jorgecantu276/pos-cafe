@@ -184,7 +184,7 @@ try {
     next: next.version, node: process.versions.node, zipSha256: createHash('sha256').update(await readFile(zipFile)).digest('hex'), filesSha256,
     checks: ['zip-build-equality', 'complete-file-index', 'exact-zip-install', 'private-config', 'launch-reuse', 'browser-offline', 'json-import',
       'opening-counts', 'photos', 'private-recipes', 'extra-scope', 'weekly-special', 'cash-sale',
-      'peso-change-before-payment', 'stored-nonfiscal-reprint',
+      'peso-change-before-payment', 'stored-nonfiscal-reprint', 'saved-cut-pc-print',
       'closing', 'gzip', 'backup-attachment', 'full-restore', 'signed-live-update', 'docker-restart', 'installer-repair',
       ...(process.env.POS_TEST_BACKUP_EXPORT_DIR ? ['external-ciphertext-copy', 'external-copy-failure-local-preserved', 'external-copy-restart-retry'] : [])],
   }, null, 2));

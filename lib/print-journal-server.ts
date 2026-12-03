@@ -12,6 +12,10 @@ export interface PrintAdapter { prepare(job: SalePrintJob, document: SalePrintDo
 export type PrintRecoveryAction = 'retry' | 'confirm_printed' | 'replace_missing';
 export interface PrintRecovery { requestId: string; actor: string; owner: string; orderId: string; audience: PrintAudience; action: PrintRecoveryAction; reason: string }
 export interface PrintRecoveryAudit extends PrintRecovery { previousState: string; createdAt: string; ticket: string }
+export class PrintCopyPending extends Error {
+  constructor() { super('Hay una impresión pendiente. Revisa su estado antes de pedir otra copia.'); }
+}
+interface ExclusiveCopies { originalId: string; copyPrefix: string }
 function canonical(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonical);
   if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b)).map(([key, item]) => [key, canonical(item)]));
@@ -59,6 +63,11 @@ export class PrintJournal {
   get(owner: string, orderId: string): SalePrintJob[] {
     return (this.db.prepare('SELECT * FROM jobs WHERE owner=? AND order_id=? ORDER BY audience').all(owner, orderId) as Row[]).map(row => this.view(row));
   }
+  getDocument(owner: string, orderId: string, audience: PrintAudience): SalePrintDocument | undefined {
+    const row = this.db.prepare('SELECT document FROM jobs WHERE owner=? AND order_id=? AND audience=?')
+      .get(owner, orderId, audience) as Pick<Row, 'document'> | undefined;
+    return row ? JSON.parse(row.document) as SalePrintDocument : undefined;
+  }
   listRegister(owner:string):SalePrintJob[] {
     const shared=this.db.prepare(`SELECT * FROM jobs WHERE owner<>? AND order_id LIKE 'phone:%' AND state NOT IN ('submitted','cancelled')
       UNION ALL SELECT * FROM (SELECT * FROM jobs WHERE owner<>? AND order_id LIKE 'phone:%' AND state IN ('submitted','cancelled') ORDER BY updated DESC LIMIT 20)`).all(owner,owner) as Row[];
@@ -78,7 +87,12 @@ export class PrintJournal {
         audience: row.audience as PrintAudience, action: row.action as PrintRecoveryAction, reason: row.reason,
         previousState: row.previous_state, createdAt: row.created_at,ticket:row.ticket }));
   }
-  authorizeRecovery(input: PrintRecovery) {
+  private assertNoOtherPendingCopy(orderId: string, group: ExclusiveCopies) {
+    if (this.db.prepare(`SELECT 1 FROM jobs WHERE
+      (order_id=? OR order_id GLOB ?) AND order_id<>? AND state NOT IN ('submitted','cancelled') LIMIT 1`)
+      .get(group.originalId, group.copyPrefix + '*', orderId)) throw new PrintCopyPending();
+  }
+  authorizeRecovery(input: PrintRecovery, exclusiveCopies?: ExclusiveCopies) {
     this.db.exec('BEGIN IMMEDIATE');
     try {
       const old = this.db.prepare('SELECT * FROM recovery_audit WHERE request_id=?').get(input.requestId) as Record<string,string> | undefined;
@@ -96,6 +110,7 @@ export class PrintJournal {
       } else {
         if (!uncertain && !(input.action === 'replace_missing' && row.state === 'submitted'))
           throw new Error('Actualiza el estado de esta copia antes de resolverla.');
+        if (input.action === 'replace_missing' && exclusiveCopies) this.assertNoOtherPendingCopy(input.orderId, exclusiveCopies);
         this.db.prepare(`UPDATE jobs SET state=?,message=?,claim=NULL,lease=0,updated=? WHERE owner=? AND order_id=? AND audience=?`)
           .run(input.action === 'confirm_printed' ? 'submitted' : 'blocked', input.action === 'confirm_printed'
             ? 'El responsable confirmó la salida en papel.' : 'Reposición autorizada tras revisar el papel y la cola de Windows.',
@@ -107,20 +122,24 @@ export class PrintJournal {
     } catch (error) { this.db.exec('ROLLBACK'); throw error; }
   }
   cancel(owner: string, orderId: string) {
+    const message = orderId.startsWith('receipt-copy:') ? 'La venta cambió. Solicita una nueva reimpresión.'
+      : orderId.startsWith('phone:') ? 'Pedido cancelado. No enviar a preparación.' : 'Venta cancelada. No enviar a preparación.';
     this.db.prepare(`UPDATE jobs SET state='cancelled',message=?,updated=?
-      WHERE owner=? AND order_id=? AND state IN ('queued','blocked','preparing')`).run(orderId.startsWith('phone:')?'Pedido cancelado. No enviar a preparación.':'Venta cancelada. No enviar a preparación.',this.now(), owner, orderId);
+      WHERE owner=? AND order_id=? AND state IN ('queued','blocked','preparing')`).run(message,this.now(), owner, orderId);
   }
   ensure(owner: string, order: SavedOrder, queues: PrintQueues, options: ReceiptOptions = {}, only?: PrintAudience) {
     const documents = saleDocuments(order, options);
     this.ensureDocuments(owner,order,queues,documents,only);
   }
-  ensureDocuments(owner:string,sourceDocument:{id:string;ticket_number:string|number},queues:PrintQueues,documents:SalePrintDocuments,only?:PrintAudience) {
+  ensureDocuments(owner:string,sourceDocument:{id:string;ticket_number:string|number},queues:PrintQueues,documents:SalePrintDocuments,only?:PrintAudience,
+    exclusiveCopies?: ExclusiveCopies) {
     const order=sourceDocument;
     const sourceHash = createHash('sha256').update(JSON.stringify(canonical(sourceDocument))).digest('hex');
     this.db.exec('BEGIN IMMEDIATE');
     try {
       const source = this.db.prepare('SELECT * FROM sale_sources WHERE order_id=?').get(order.id) as { owner: string; source_hash: string } | undefined;
       if (source && (source.owner !== owner || source.source_hash !== sourceHash)) throw new Error('La identidad de impresión ya pertenece a otro comprobante.');
+      if (!source && exclusiveCopies) this.assertNoOtherPendingCopy(order.id, exclusiveCopies);
       if (!source) this.db.prepare('INSERT INTO sale_sources VALUES(?,?,?)').run(order.id, owner, sourceHash);
       // Existing source identities retain exactly their original copies, including
       // older per-dessert stickers. A template update never adds a new handoff.

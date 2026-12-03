@@ -1,5 +1,5 @@
 import { escapeHtml, writePrintDocument } from './printing';
-import { canReprintCustomerReceipt, type PrintLineStyle, type SalePrintDocument } from './sale-printing';
+import { canReprintCustomerReceipt, type PrintLineStyle, type SalePrintDocument, type SalePrintJob } from './sale-printing';
 import { posProfile } from './pos-profile';
 
 function renderLummaReprintLine(line: string, style?: PrintLineStyle) {
@@ -50,7 +50,9 @@ export function renderReceiptReprint(document: SalePrintDocument, status: string
 
 // The caller opens this window synchronously from the tap, before any I/O.
 // This preserves the explicit Windows dialog and avoids popup blocking.
-export async function printHistoricalReceipt(target: Window, selector: { orderId?: string; ticketNumber?: string } = {}) {
+type ReceiptSelector = { orderId?: string; ticketNumber?: string };
+
+export async function printHistoricalReceipt(target: Window, selector: ReceiptSelector = {}) {
   try {
     target.document.body.textContent = 'Recuperando comprobante…';
     const response = await fetch(`/api/receipts?${new URLSearchParams(selector)}`, { cache: 'no-store', signal: AbortSignal.timeout(12_000) });
@@ -60,4 +62,58 @@ export async function printHistoricalReceipt(target: Window, selector: { orderId
     const width = posProfile.id === 'smoothies' ? 'receipt-58mm' : 'receipt';
     writePrintDocument(target, renderReceiptReprint(result.document, result.status, result.source), width, `Reimpresión - #${result.ticket}`);
   } catch (error) { target.close(); throw error; }
+}
+
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const pendingCopyKey = (orderId: string) => `pos-receipt-copy:v1:${orderId}`;
+
+export async function dispatchHistoricalReceipt(selector: ReceiptSelector = {}) {
+  if (!navigator.locks) throw new Error('Abre la dirección HTTPS de la caja para reimprimir.');
+  const saleSelector = selector.orderId ?? selector.ticketNumber ?? 'latest';
+  const selectionKey = `pos-receipt-selection:v1:${saleSelector}`;
+  const storage = window.localStorage;
+  // Serialize each selector until the server resolves it. Different selectors
+  // for the same sale then share a second lock and the same durable copy ID.
+  return navigator.locks.request(selectionKey, { ifAvailable: true }, async selectionLock => {
+    if (!selectionLock) throw new Error('Esta reimpresión ya está en curso.');
+    let orderId = selector.orderId;
+    const pendingOrder = storage.getItem(selectionKey);
+    if (!orderId && pendingOrder && storage.getItem(pendingCopyKey(pendingOrder))) orderId = pendingOrder;
+    if (!orderId) {
+      const query = new URLSearchParams(selector);
+      const response = await fetch(`/api/receipts?${query}`, { cache: 'no-store', signal: AbortSignal.timeout(12_000) });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || 'No se pudo recuperar el comprobante.');
+      orderId = result.orderId;
+    }
+    if (!orderId || !uuid.test(orderId)) throw new Error('El comprobante está incompleto.');
+    const key = pendingCopyKey(orderId);
+    return navigator.locks.request(key, { ifAvailable: true }, async copyLock => {
+      if (!copyLock) throw new Error('Esta reimpresión ya está en curso.');
+      const copyId = storage.getItem(key) ?? crypto.randomUUID();
+      if (!uuid.test(copyId)) throw new Error('Revisa la reimpresión pendiente en Impresión.');
+      storage.setItem(selectionKey, orderId);
+      storage.setItem(key, copyId);
+      try {
+        const response = await fetch('/api/receipts', {
+          method: 'POST', cache: 'no-store',
+          headers: { 'Content-Type': 'application/json', 'X-Pos-Print': '1' },
+          body: JSON.stringify({ orderId, copyId }), signal: AbortSignal.timeout(70_000),
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || 'No se confirmó la reimpresión. Comprueba la misma copia en Impresión.');
+        const job = (result.jobs as SalePrintJob[] | undefined)?.[0];
+        if (job?.orderId !== `receipt-copy:${orderId}:${copyId}`.toLowerCase())
+          throw new Error('No se pudo comprobar la reimpresión.');
+        if (job.state === 'submitted' || job.state === 'cancelled') {
+          storage.removeItem(key);
+          storage.removeItem(selectionKey);
+        }
+        if (job.state !== 'submitted') throw new Error(job.message);
+        return result.mode === 'mock' ? 'Copia registrada en impresión de prueba.' : 'Copia enviada a la impresora de la caja.';
+      } finally {
+        window.dispatchEvent(new window.Event('pos-print-pending'));
+      }
+    });
+  });
 }

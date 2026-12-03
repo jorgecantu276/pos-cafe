@@ -61,7 +61,7 @@ async function serialized<T>(key: string, action: () => Promise<T>): Promise<T> 
   });
 }
 async function submit<T>(client: Client, storage: Storage, key: string, rpc: string, request: object,
-  validate: (value: unknown) => T): Promise<T> {
+  validate: (value: unknown) => T, onSaved?: (value: T) => void): Promise<T> {
   // Persist the exact identity/payload before I/O. A transport timeout proves
   // nothing about commit; only a confirmed SQL rejection can retire this request.
   const raw = JSON.stringify(request);
@@ -73,6 +73,7 @@ async function submit<T>(client: Client, storage: Storage, key: string, rpc: str
   }
   const result = validate(data);
   if (storage.getItem(key) !== raw) throw new Error('El registro pendiente cambió. Revisa el turno antes de continuar.');
+  onSaved?.(result);
   storage.removeItem(key);
   return result;
 }
@@ -142,7 +143,7 @@ function readCloseRequest(raw: string): CloseRequest {
   return p;
 }
 export async function closeShift(client: Client, storage: Storage, user: string, summary: ShiftSummary,
-  counted: number): Promise<ShiftReport> {
+  counted: number, onSaved?: (report: ShiftReport) => void): Promise<ShiftReport> {
   if (storage.getItem(expenseRequestKey(user))) throw new Error('Recupera el gasto pendiente antes de cerrar.');
   const key = closeRequestKey(user);
   return serialized(key, async () => {
@@ -151,14 +152,15 @@ export async function closeShift(client: Client, storage: Storage, user: string,
       p_counted: Math.round(counted * 100) / 100, p_expenses: summary.expenses,
       p_preview: { cash_sales: summary.cash_sales, total_sales: summary.total_sales, expenses_revision: summary.expenses_revision } };
     if (request.p_register !== summary.register_id) throw new Error('Recupera el corte pendiente anterior.');
-    return submit(client, storage, key, 'pos_close_shift', request, checkedReport);
+    return submit(client, storage, key, 'pos_close_shift', request, checkedReport, onSaved);
   });
 }
-export async function recoverShiftClose(client: Client, storage: Storage, user: string): Promise<void> {
+export async function recoverShiftClose(client: Client, storage: Storage, user: string,
+  onSaved?: (report: ShiftReport) => void): Promise<ShiftReport | null> {
   const key = closeRequestKey(user);
-  if (!storage.getItem(key)) return;
-  await serialized(key, async () => {
+  if (!storage.getItem(key)) return null;
+  return serialized(key, async () => {
     const raw = storage.getItem(key);
-    if (raw) await submit(client, storage, key, 'pos_close_shift', readCloseRequest(raw), checkedReport);
+    return raw ? submit(client, storage, key, 'pos_close_shift', readCloseRequest(raw), checkedReport, onSaved) : null;
   });
 }
