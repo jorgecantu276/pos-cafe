@@ -75,12 +75,12 @@ for(const [rate,dollarsReceived,total] of [[16,1,116],[15.075,9,235.68]])test(`d
     return {error:null,data:{request_id:p_request,register:{id:'next',opened_by:'b',initial_balance:p_payload.counted}}};
   });
   try {
-    await act(async()=>root.render(createElement(DrawerGate,{client,status:{active:null,rate,cashiers:[],handoff:{id:'h',from_name:'Ana',to_id:'b',to_name:'Bea',delivered:100,rate}},actor:'b',isAdmin:false,reload:async()=>{},logout:()=>{}})));
+    await act(async()=>root.render(createElement(DrawerGate,{client,status:{active:null,rate,cashiers:[],handoff:{id:'h',from_name:'Ana',to_id:'b',to_name:'Bea',delivered:100,rate}},actor:'b',isAdmin:false,reload:async()=>{},logout:()=>{},smoothies:rate!==16})));
     assert.equal(dom.window.document.querySelectorAll('input').length,1);
     assert.equal(button('Recibir caja').disabled,true);
     assert.equal(button('Recibir caja').parentElement?.tagName,'FOOTER');
     assert.equal(button('Comprobar recepción'),undefined);
-    await fill(find('Efectivo recibido MXN')!,'100');
+    await fill(find('Efectivo recibido MXN')!,rate===16?'100':'100,00');
     assert.equal(find('Motivo de diferencia'),null);
     assert.equal(button('Recibir caja').disabled,false);
     await act(async()=>button('Agregar USD').click());

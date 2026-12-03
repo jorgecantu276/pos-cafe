@@ -15,6 +15,10 @@ interface CloseRequest { p_register: string; p_counted: number; p_expenses: Expe
 export const expenseRequestKey = (user: string) => `mi_cafe_expense_request:v1:${user}`;
 export const closeRequestKey = (user: string) => `mi_cafe_close_request:v1:${user}`;
 
+export function checkpointClosedShift() {
+  void fetch('/api/backups', { method: 'POST', headers: { 'X-Pos-Backup': 'checkpoint' }, keepalive: true }).catch(() => {});
+}
+
 export function checkedExpenses(value: unknown): Expense[] {
   if (!Array.isArray(value) || value.length > 100 || value.some(e => !e || typeof e.desc !== 'string'
     || !e.desc.trim() || e.desc.trim().length > 200 || typeof e.amount !== 'number'

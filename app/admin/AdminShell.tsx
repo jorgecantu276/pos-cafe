@@ -31,7 +31,7 @@ export default function AdminShell({ children, inventoryEnabled }: { children: R
   const page = pages[pathname.split('/')[2]];
   const area = page?.area ? areas[page.area] : null;
   const links = area?.links.filter(link => {
-    if (link.href === '/admin/inventario') return inventoryEnabled;
+    if (link.href === '/admin/inventario') return inventoryEnabled || posProfile.id === 'smoothies';
     if (link.href === '/admin/recetario') return posProfile.id === 'smoothies';
     return true;
   }) ?? [];

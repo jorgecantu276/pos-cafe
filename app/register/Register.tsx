@@ -1,6 +1,6 @@
 'use client';
 import { posProfile } from '@/lib/pos-profile';
-import { parsePesoTender, receivedCashMXN, usdCashQuote } from '@/lib/usd-cash';
+import { parseCashAmount, receivedCashMXN, usdCashQuote } from '@/lib/usd-cash';
 
 import Image from 'next/image';
 import ProductPhoto from '@/components/ProductPhoto';
@@ -34,7 +34,7 @@ import { dispatchHistoricalReceipt, printHistoricalReceipt } from '@/lib/receipt
 import './printing.css';
 import { rememberSalePrint,rememberPhonePrint } from '@/lib/sale-printing';
 import type { ShiftReport } from '@/lib/shift';
-import { closeRequestKey, closeShift, expenseRequestKey, loadShiftSummary, recoverPendingExpenses, recoverShiftClose, restoreShiftExpenses, saveShiftExpenses, type ShiftSummary } from '@/lib/shift-state';
+import { checkpointClosedShift, closeRequestKey, closeShift, expenseRequestKey, loadShiftSummary, recoverPendingExpenses, recoverShiftClose, restoreShiftExpenses, saveShiftExpenses, type ShiftSummary } from '@/lib/shift-state';
 import { CheckoutRejected, ClipPaymentPending, checkoutPayload, executeCheckout, readCheckoutReview, withCheckoutLock, type CheckoutReview, type SavedOrder } from '@/lib/checkout';
 import { bindCartDraft, cartDraftKey, type CartDraftBinding } from '@/lib/cart-draft';
 import { withDeadline } from '@/lib/request-deadline';
@@ -163,7 +163,7 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
   const [shiftStartTime, setShiftStartTime] = useState<string | null>(null);
   const [startingCash, setStartingCash] = useState(0);
   const [exchangeRate, setExchangeRate] = useState('');
-  const [dollarsInBox, setDollarsInBox] = useState<number | ''>('');
+  const [dollarsInBox, setDollarsInBox] = useState<number | string>('');
   const [breakdown, setBreakdown] = useState<{[key: number]: number}>(
     DENOMINATIONS.reduce((acc, den) => ({ ...acc, [den]: 0 }), {})
   );
@@ -372,9 +372,10 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
     void fetchData();
   };
 
+  const drawerDollars = !smoothies ? parseAmount(dollarsInBox) : acceptsUSD ? parseCashAmount(dollarsInBox) : 0;
   const calculateTotalCash = () => {
     const pesos = Object.entries(breakdown).reduce((sum, [den, qty]) => sum + (Number(den) * qty), 0);
-    return receivedCashMXN(pesos, parseAmount(dollarsInBox), parseAmount(exchangeRate));
+    return receivedCashMXN(pesos, drawerDollars ?? NaN, parseAmount(exchangeRate));
   };
 
   const handleStartShift = async () => {
@@ -502,7 +503,7 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
     setShowCierre(false);
     setCloseCheck(null);
     setSavedExit(action);
-    void fetch('/api/backups', { method: 'POST', headers: { 'X-Pos-Backup': 'checkpoint' }, keepalive: true }).catch(() => {});
+    checkpointClosedShift();
   };
 
   const handlePrepareNextShift = async () => {
@@ -950,7 +951,7 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
           const orderTotal = selectedPhoneOrder?.snapshot.total??getTotal(),orderItems=selectedPhoneOrder?.snapshot.items??items;
           if (!registerId || !orderItems.length || !Number.isFinite(orderTotal) || orderTotal <= 0 || isPaymentInsufficient) throw new Error('Revisa la orden, el turno y el importe recibido.');
           const cash = ['Efectivo','Mixto'].includes(paymentMethod);
-          const tenderMXN = cash ? (smoothies ? parsePesoTender(amountReceivedMXN) : parseAmount(amountReceivedMXN)) : 0;
+          const tenderMXN = cash ? (smoothies ? parseCashAmount(amountReceivedMXN) : parseAmount(amountReceivedMXN)) : 0;
           if (tenderMXN === null) throw new Error('Escribe un importe en pesos con hasta dos decimales.');
           const tenderUSD = cash ? parseAmount(amountReceivedUSD) : 0;
           if (cash && tenderUSD !== 0 && !acceptsUSD) throw new Error('Guarda el tipo de cambio antes de recibir dólares.');
@@ -1058,7 +1059,7 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
 
   // 🟢 LA MATEMÁTICA PROTEGIDA DEL CAMBIO
   const checkoutRate = smoothies ? drawer?.rate ?? 0 : parseAmount(exchangeRate);
-  const checkoutMXN = smoothies ? parsePesoTender(amountReceivedMXN) : parseAmount(amountReceivedMXN);
+  const checkoutMXN = smoothies ? parseCashAmount(amountReceivedMXN) : parseAmount(amountReceivedMXN);
   const totalReceivedCombinedMXN = receivedCashMXN(checkoutMXN??0,parseAmount(amountReceivedUSD),checkoutRate);
   const checkoutTotal=selectedPhoneOrder?.snapshot.total??getTotal();
   const isPaymentInsufficient = (paymentMethod === 'Efectivo' || paymentMethod === 'Mixto') && (checkoutMXN === null || totalReceivedCombinedMXN < checkoutTotal || !Number.isInteger(parseAmount(amountReceivedUSD)));
@@ -1084,7 +1085,7 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
 
       {/* MODAL: APERTURA DE TURNO */}
       {drawerBlocked && drawer && <DrawerGate client={supabase} status={drawer} actor={drawerActor} isAdmin={isAdmin} reload={fetchData} logout={()=>void handleLogout()} smoothies={smoothies}/>}
-      {showApertura && !drawerBlocked && appearance==='workspace' && <WorkspaceOpening pesosOnly={!acceptsUSD} userName={userName} isAdmin={isAdmin} denominations={DENOMINATIONS} counts={breakdown} onCounts={setBreakdown}
+      {showApertura && !drawerBlocked && appearance==='workspace' && <WorkspaceOpening smoothies={smoothies} pesosOnly={!acceptsUSD} userName={userName} isAdmin={isAdmin} denominations={DENOMINATIONS} counts={breakdown} onCounts={setBreakdown}
         rate={exchangeRate} onRate={setExchangeRate} dollars={dollarsInBox} onDollars={setDollarsInBox} total={calculateTotalCash()} busy={openingShift}
         disabled={loading||!!loadError} onOpen={()=>void handleStartShift()} onLogout={()=>void handleLogout()} />}
       {showApertura && !drawerBlocked && appearance!=='workspace' && (
@@ -1304,25 +1305,26 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
                       <div className="relative w-32">
                         <DollarSign className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 w-4 h-4" />
                         <input
-                          type="number"
+                          type={smoothies?'text':'number'}
                           inputMode="decimal"
                           aria-label="Dólares finales"
                           disabled={isClosingShift}
                           placeholder="0"
                           className="w-full bg-white border border-slate-200 focus:border-[#0071e3]/40 rounded-xl py-2 pl-9 pr-3 text-right text-sm font-black outline-none transition-all shadow-sm"
                           value={dollarsInBox}
-                          onChange={(e) => { setDollarsInBox(e.target.value === '' ? '' : Number(e.target.value)); setCountConfirmed(false); }}
+                          onChange={(e) => { setDollarsInBox(smoothies || e.target.value === '' ? e.target.value : Number(e.target.value)); setCountConfirmed(false); }}
                         />
                       </div>
                    </div>}
 
+                   {drawerDollars===null && <p role="status">Escribe los dólares en caja con hasta dos decimales.</p>}
                    <div className="flex justify-between items-center border-t border-slate-200 pt-3">
                       <span className="text-[11px] font-black tracking-widest uppercase text-[#86868b]">Total contado</span>
                       <div className="flex items-center gap-3">
-                         <span className={`text-[10px] font-black px-2 py-1 rounded-md uppercase tracking-wider ${difference === 0 ? 'bg-green-100 text-green-700' : difference > 0 ? 'bg-blue-100 text-blue-700' : 'bg-red-100 text-red-700'}`}>
+                         {drawerDollars!==null && <span className={`text-[10px] font-black px-2 py-1 rounded-md uppercase tracking-wider ${difference === 0 ? 'bg-green-100 text-green-700' : difference > 0 ? 'bg-blue-100 text-blue-700' : 'bg-red-100 text-red-700'}`}>
                            {difference === 0 ? 'Caja Cuadrada' : difference > 0 ? `Sobrante +$${difference.toFixed(2)}` : `Faltante -$${Math.abs(difference).toFixed(2)}`}
-                         </span>
-                         <span className="text-2xl font-black text-[#1d1d1f] tracking-tighter">${countedCash.toFixed(2)}</span>
+                         </span>}
+                         <span className="text-2xl font-black text-[#1d1d1f] tracking-tighter">{drawerDollars===null?'—':`$${countedCash.toFixed(2)}`}</span>
                       </div>
                    </div>
                 </div>
@@ -1330,7 +1332,7 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
              </div>
           </div>
           <footer className="pos-closing-footer">
-                <label className="pos-closing-confirm"><input type="checkbox" checked={countConfirmed} disabled={isClosingShift} onChange={e=>setCountConfirmed(e.target.checked)}/><span>Terminé de contar. Confirmo <strong>${countedCash.toFixed(2)} MXN</strong>{countedCash===0 ? ' (caja en cero)' : ''}.</span></label>
+                <label className="pos-closing-confirm"><input type="checkbox" checked={countConfirmed} disabled={isClosingShift||drawerDollars===null} onChange={e=>setCountConfirmed(e.target.checked)}/><span>Terminé de contar. Confirmo <strong>{drawerDollars===null?'—':`$${countedCash.toFixed(2)} MXN`}</strong>{countedCash===0 ? ' (caja en cero)' : ''}.</span></label>
                 <div className="pos-closing-actions">
                   <button disabled={isClosingShift} onClick={() => setShowCierre(false)} className="flex-1 bg-slate-100 text-slate-600 h-14 rounded-[20px] font-bold hover:bg-slate-200 transition-all disabled:opacity-50">
                     Volver a caja

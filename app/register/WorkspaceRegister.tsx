@@ -1,6 +1,6 @@
 'use client';
 import { posProfile } from '@/lib/pos-profile';
-import { parsePesoTender, receivedCashMXN, usdCashQuote } from '@/lib/usd-cash';
+import { parseCashAmount, receivedCashMXN, usdCashQuote } from '@/lib/usd-cash';
 
 import { memo, useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import ProductPhoto from '@/components/ProductPhoto';
@@ -303,7 +303,7 @@ export function WorkspaceCheckout(p: CheckoutProps) {
   const cash = p.method === 'Efectivo' || p.method === 'Mixto';
   const canCharge = p.smoothies || !!p.phoneOrderLabel || validPagerNumber(p.pagerNumber);
   const parse = (value: string | number) => Number(String(value || 0).replace(',', '.'));
-  const pesos = p.smoothies ? parsePesoTender(p.mxn) : parse(p.mxn);
+  const pesos = p.smoothies ? parseCashAmount(p.mxn) : parse(p.mxn);
   const validMXN = !cash || pesos !== null;
   const received = receivedCashMXN(pesos ?? 0, parse(p.usd), p.exchangeRate);
   const quote = usdCashQuote(p.total, p.exchangeRate);
@@ -318,7 +318,7 @@ export function WorkspaceCheckout(p: CheckoutProps) {
   const key = (value: string) => {
     if (currency === 'USD') {
       if (/^\d{0,8}$/.test(value)) p.onUSD(value);
-    } else if (p.smoothies ? parsePesoTender(value) !== null || value.length < String(p.mxn).length : /^\d{0,8}(?:\.\d{0,2})?$/.test(value)) {
+    } else if (p.smoothies ? parseCashAmount(value) !== null || value.length < String(p.mxn).length : /^\d{0,8}(?:\.\d{0,2})?$/.test(value)) {
       p.onMXN(value);
     }
   };
@@ -354,21 +354,28 @@ export function WorkspaceCheckout(p: CheckoutProps) {
 
 export function WorkspaceOpening(p: {
   pesosOnly?: boolean;
+  smoothies?: boolean;
   userName: string; isAdmin: boolean; denominations: number[]; counts: Record<number, number>;
   onCounts: (counts: Record<number, number>) => void; rate: string; onRate: (value: string) => void;
-  dollars: number | ''; onDollars: (value: number | '') => void; total: number;
+  dollars: number | string; onDollars: (value: number | '') => void; total: number;
   busy: boolean; disabled: boolean; onOpen: () => void; onLogout: () => void;
 }) {
   const [keyboard, setKeyboard] = useState<'dollars' | null>(null);
   const [dollarDraft, setDollarDraft] = useState(String(p.dollars));
+  const validDollars = !p.smoothies || p.pesosOnly || parseCashAmount(dollarDraft) !== null;
+  const enterDollars = (value: string) => {
+    setDollarDraft(value);
+    const amount = p.smoothies ? parseCashAmount(value) : Number(value);
+    if (amount !== null) p.onDollars(value.trim() ? amount : '');
+  };
   return <WorkspaceDialog title="Abrir caja" onClose={p.onLogout} busy={p.busy} className="workspace-opening"><div className="workspace-dialog-content">
     {p.pesosOnly && p.isAdmin && <p>Para recibir dólares, guarda el <a href="/admin/caja">tipo de cambio</a> antes de abrir caja.</p>}
     <div className="workspace-opening-access"><p className="workspace-caption">{p.userName}</p>{p.isAdmin && <a className="workspace-admin-gateway" href="/admin">Administración</a>}</div>{!p.pesosOnly && <div className="workspace-opening-fields"><div><p>1 USD = {p.rate} MXN</p>{p.isAdmin && <a href="/admin/caja">Tipo de cambio</a>}</div>
-      <label>Dólares iniciales<div className="workspace-input-row"><input aria-label="Dólares iniciales" inputMode="decimal" disabled={p.busy} value={dollarDraft} onChange={event => { setDollarDraft(event.target.value); p.onDollars(event.target.value === '' ? '' : Number(event.target.value)); }} /><button type="button" aria-label="Teclado para dólares iniciales" disabled={p.busy} onClick={() => setKeyboard(keyboard === 'dollars' ? null : 'dollars')}><Keyboard size={22} /></button></div></label></div>}
+      <label>Dólares iniciales<div className="workspace-input-row"><input aria-label="Dólares iniciales" inputMode="decimal" disabled={p.busy} value={dollarDraft} onChange={event => enterDollars(event.target.value)} /><button type="button" aria-label="Teclado para dólares iniciales" disabled={p.busy} onClick={() => setKeyboard(keyboard === 'dollars' ? null : 'dollars')}><Keyboard size={22} /></button></div></label></div>}
+    {!validDollars && <p role="status">Escribe los dólares iniciales con hasta dos decimales.</p>}
     {keyboard ? <div className="workspace-opening-keypad"><span>Dólares iniciales</span><WorkspaceKeyboard numeric disabled={p.busy} value={dollarDraft} onChange={value => {
-      if (!/^\d{0,6}(?:\.\d{0,2})?$/.test(value)) return;
-      setDollarDraft(value); p.onDollars(value === '' ? '' : Number(value));
+      if (p.smoothies ? parseCashAmount(value) !== null || value.length < dollarDraft.length : /^\d{0,6}(?:\.\d{0,2})?$/.test(value)) enterDollars(value);
     }} /><button type="button" onClick={() => setKeyboard(null)}>Listo</button></div> : <><h3>Efectivo inicial en pesos</h3><div className="workspace-denominations">{p.denominations.map(value => <label key={value}><strong>{money(value)}</strong><div><button type="button" aria-label={`Quitar una pieza de ${value} pesos`} disabled={p.busy || !p.counts[value]} onClick={() => p.onCounts({ ...p.counts, [value]: Math.max(0, p.counts[value] - 1) })}><Minus size={18} /></button><input type="number" min="0" step="1" aria-label={`Piezas de ${value} pesos`} disabled={p.busy} value={p.counts[value] || ''} onChange={event => p.onCounts({ ...p.counts, [value]: Number(event.target.value) })} /><button type="button" aria-label={`Agregar una pieza de ${value} pesos`} disabled={p.busy} onClick={() => p.onCounts({ ...p.counts, [value]: p.counts[value] + 1 })}><Plus size={18} /></button></div></label>)}</div></>}
-  </div><footer><div><span>Fondo inicial MXN</span><strong>{money(p.total)}</strong></div><button type="button" className="workspace-primary" disabled={p.busy || p.disabled} onClick={p.onOpen}>{p.busy ? 'Abriendo…' : 'Abrir caja'}</button></footer>
+  </div><footer><div><span>Fondo inicial MXN</span><strong>{validDollars ? money(p.total) : '—'}</strong></div><button type="button" className="workspace-primary" disabled={p.busy || p.disabled || !validDollars} onClick={p.onOpen}>{p.busy ? 'Abriendo…' : 'Abrir caja'}</button></footer>
   </WorkspaceDialog>;
 }

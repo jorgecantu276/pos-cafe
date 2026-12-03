@@ -2,7 +2,6 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
 import { act, createElement, useState, type ReactNode, type ComponentProps } from 'react';
-import { createRoot } from 'react-dom/client';
 import WorkspaceRegister,{ WorkspaceOpening, WorkspaceCustomization, WorkspaceCheckout } from '../app/register/WorkspaceRegister';
 import { PrototypeCheckout } from '../app/register/PrototypeRegister';
 import { favoriteMenuCards, matchesMenuCard, menuCards } from '../lib/menu-cards';
@@ -14,6 +13,7 @@ async function render(work: (screen: Document, click: (label: string) => Promise
     saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
     Object.defineProperty(globalThis, key, { configurable: true, value });
   }
+  const { createRoot } = await import('react-dom/client');
   const root = createRoot(dom.window.document.getElementById('root')!);
   const click = async (label: string) => {
     const button = [...dom.window.document.querySelectorAll('button')].find(node => (node.getAttribute('aria-label') ?? node.textContent?.trim()) === label);
@@ -125,7 +125,7 @@ for(const isAdmin of [false,true]) test(`workspace ${isAdmin?'admin':'cashier'} 
   function Opening() {
     const [counts, onCounts] = useState<Record<number, number>>({ 100: 0 });
     const [usd, onUSD] = useState<number | ''>('');
-    return createElement(WorkspaceOpening, { userName: 'Prueba', isAdmin, denominations: [100], counts, onCounts, rate: '20', onRate: () => {}, dollars: usd,
+    return createElement(WorkspaceOpening, { userName: 'Prueba', isAdmin, smoothies: isAdmin, denominations: [100], counts, onCounts, rate: '20', onRate: () => {}, dollars: usd,
       onDollars: value => { dollars = Number(value); onUSD(value); }, total: counts[100] * 100 + Number(usd) * 20, busy: false, disabled: false,
       onOpen: () => { opened = true; }, onLogout: () => {} });
   }
@@ -139,7 +139,18 @@ for(const isAdmin of [false,true]) test(`workspace ${isAdmin?'admin':'cashier'} 
     assert.equal(dollars, 1.5);
     assert.equal((screen.querySelector('[aria-label="Dólares iniciales"]') as HTMLInputElement).value, '1.5');
     assert.match(screen.body.textContent!, /\$130\.00/);
-    await click('Listo'); await click('Abrir caja'); assert.equal(opened, true);
+    await click('Listo');
+    if (isAdmin) {
+      const input=screen.querySelector<HTMLInputElement>('[aria-label="Dólares iniciales"]')!;
+      const view=input.ownerDocument.defaultView!;
+      await act(async()=>{
+        Object.getOwnPropertyDescriptor(view.HTMLInputElement.prototype,'value')!.set!.call(input,'2,25');
+        input.dispatchEvent(new view.Event('input',{bubbles:true}));
+      });
+      assert.equal(dollars,2.25);
+      assert.match(screen.body.textContent!,/\$145\.00/);
+    }
+    await click('Abrir caja'); assert.equal(opened, true);
   }, createElement(Opening));
 });
 

@@ -13,7 +13,18 @@ for (const pesosOnly of [false,true]) test(pesosOnly
   const dom=new JSDOM('<div id="root"></div>',{url:'http://localhost'}),saved=new Map<string,PropertyDescriptor|undefined>();
   Object.defineProperty(dom.window.navigator,'locks',{value:{request:async(_key:string,_options:unknown,action:(lock:object)=>unknown)=>action({})}});
   const printRequests: unknown[] = [];
+  let checkpoints=0;
+  let payload:Record<string,unknown>|undefined;
+  let acknowledged=false;
+  let closeRequest='';
   const fetch = async (url:string, init:RequestInit) => {
+    if(url==='/api/backups') {
+      assert.equal(acknowledged,true,'Wait for the saved report before requesting a backup.');
+      assert.equal(new Headers(init.headers).get('X-Pos-Backup'),'checkpoint');
+      assert.equal(init.keepalive,true);
+      checkpoints++;
+      return Response.json({ok:true});
+    }
     assert.equal(url,'/api/shift-printing');
     assert.ok([...Object.keys(dom.window.localStorage)].some(key=>key.endsWith(':shift:cut')));
     printRequests.push(JSON.parse(String(init.body)));
@@ -23,12 +34,20 @@ for (const pesosOnly of [false,true]) test(pesosOnly
     saved.set(key,Object.getOwnPropertyDescriptor(globalThis,key));Object.defineProperty(globalThis,key,{configurable:true,value});
   }
   const summary={register_id:'shift',status:'open',opened_at:'2026-11-21T12:00:00Z',starting_cash:0,exchange_rate:15.075,cash_sales:135.68,total_sales:135.68,expected_cash:135.68,expenses:[],expenses_revision:0,payments:{mixto:135.68}};
-  let payload:Record<string,unknown>|undefined;
   const client={rpc(name:string,args:{p_payload:Record<string,unknown>;p_request:string}){
     const data=name==='pos_shift_summary'?summary:{request_id:args.p_request,report:{
       ...summary,id:'cut',counted_cash:args.p_payload.counted,total_expenses:0,difference:0,
     }};
-    if(name==='pos_manager_close_drawer')payload=args.p_payload;else assert.equal(name,'pos_shift_summary');
+    if(name==='pos_manager_close_drawer') {
+      payload=args.p_payload;
+      if(pesosOnly&&!closeRequest) {
+        closeRequest=args.p_request;
+        const lost=Promise.resolve({data:null,error:{message:'Se perdió la respuesta',code:'08007'}});
+        return Object.assign(lost,{abortSignal:()=>lost});
+      }
+      if(pesosOnly)assert.equal(args.p_request,closeRequest);
+      acknowledged=true;
+    } else assert.equal(name,'pos_shift_summary');
     const result=Promise.resolve({data,error:null});return Object.assign(result,{abortSignal:()=>result});
   }};
   const source=readFileSync(new URL('../app/admin/caja/ManagerRecovery.tsx',import.meta.url),'utf8');
@@ -41,7 +60,7 @@ for (const pesosOnly of [false,true]) test(pesosOnly
   try{
     await act(async()=>root.render(createElement(exports.default!,{actor:'admin',status:{active:{id:'shift',cashier_id:'a',cashier_name:'Ana'},handoff:null,rate:pesosOnly?null:16,cashiers:[]},reload:async()=>{},smoothies:pesosOnly})));
     await click('Revisar turno');
-    await fill(dom.window.document.querySelector<HTMLInputElement>('[aria-label="Conteo del responsable MXN"]')!,pesosOnly?'135.68':'0');
+    await fill(dom.window.document.querySelector<HTMLInputElement>('[aria-label="Conteo del responsable MXN"]')!,pesosOnly?'135,68':'0');
     const dollars=[...dom.window.document.querySelectorAll('label')].find(label=>label.textContent==='Dólares contados');
     if(pesosOnly)assert.equal(dollars,undefined);
     else await fill(dollars!.querySelector('input')!,'9');
@@ -50,7 +69,13 @@ for (const pesosOnly of [false,true]) test(pesosOnly
     await act(async()=>dom.window.document.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click());
     await click('Cerrar turno');
     assert.equal(payload?.counted,135.68);
+    if(pesosOnly) {
+      assert.equal(checkpoints,0);
+      assert.deepEqual(printRequests,[]);
+      await click('Revisar cierre pendiente');
+    }
     assert.deepEqual(printRequests,pesosOnly?[{shiftId:'cut'}]:[]);
+    assert.equal(checkpoints,pesosOnly?1:0);
   }finally{
     await act(async()=>root.unmount());dom.window.close();
     for(const [key,descriptor] of saved){if(descriptor)Object.defineProperty(globalThis,key,descriptor);else Reflect.deleteProperty(globalThis,key);}
