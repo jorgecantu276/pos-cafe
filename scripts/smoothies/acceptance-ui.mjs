@@ -320,18 +320,21 @@ try {
     await page.getByRole('button', { name: `Reducir cantidad de ${recipeName} 16 oz` }).click();
     assert.equal(await page.getByRole('button', { name: /Control de entrega/ }).count(), 0);
     await page.getByRole('button', { name: 'Cobrar', exact: true }).click();
+    const payment = page.getByRole('dialog', { name: 'Cobrar', exact: true });
+    const changePreview = payment.locator('footer .workspace-change');
     await page.getByRole('group', { name: 'Billetes recibidos' }).getByRole('button', { name: '$100', exact: true }).click();
-    await page.getByText('$10.50', { exact: true }).waitFor();
+    await changePreview.getByText('$10.50', { exact: true }).waitFor();
     await page.getByRole('button', { name: 'USD', exact: true }).click();
     assert.equal(await page.getByLabel('Recibido MXN', { exact: true }).count(), 0);
     await page.getByRole('button', { name: 'MXN + USD', exact: true }).click();
     await page.getByRole('button', { name: 'Recibir $5 USD', exact: true }).click();
     assert.equal(await page.getByLabel('Recibido MXN').inputValue(), '');
     assert.equal(await page.getByLabel('Recibido USD').inputValue(), '5');
-    await page.getByText('$10.50', { exact: true }).waitFor();
+    await changePreview.getByText('$10.50', { exact: true }).waitFor();
     await page.getByLabel('Recibido MXN').fill('40');
     await page.getByLabel('Recibido USD').fill('3');
-    await page.getByText('$10.50', { exact: true }).waitFor();
+    await changePreview.getByText('$10.50', { exact: true }).waitFor();
+    assert.equal(await changePreview.getByText('Cambio MXN', { exact: true }).isVisible(), true);
     const savedSale = page.waitForResponse(response => response.url().endsWith('/rpc/pos_checkout'));
     await page.getByRole('button', { name: 'Confirmar pago' }).click();
     const saleReply = await savedSale;
@@ -361,6 +364,41 @@ try {
     await page.screenshot({ path: path.join(artifacts, 'POS Smoothies - Cobro por folio.png') });
     await page.getByRole('button', { name: 'Nueva venta' }).click();
     if (audit) {
+      await page.goto(`${base}/admin/ventas`);
+      const folio = String(sale.ticket_number).padStart(4, '0');
+      await page.getByText(`#${folio}`, { exact: true }).click();
+      // Observe the real popup and render without sending a job to the test machine.
+      await page.evaluate(() => {
+        const open = window.open.bind(window);
+        window.open = (...args) => {
+          const popup = open(...args);
+          if (popup) popup.print = () => { popup.document.body.dataset.reprintReady = 'true'; };
+          return popup;
+        };
+      });
+      const popupEvent = page.waitForEvent('popup');
+      const receiptResponse = page.waitForResponse(response => new URL(response.url()).pathname === '/api/receipts');
+      await page.getByRole('button', { name: 'Reimprimir ticket', exact: true }).click();
+      const [popup, response] = await Promise.all([popupEvent, receiptResponse]);
+      assert.equal(response.status(), 200);
+      const receipt = await response.json();
+      assert.equal(receipt.source, 'stored');
+      assert.equal(receipt.document.nonFiscal, true);
+      assert.equal(receipt.document.receiptLayout, 'lumma-fresh-v1');
+      const copy = popup.locator('body[data-reprint-ready=true]');
+      await copy.waitFor();
+      const printed = await copy.innerText();
+      assert.match(printed, /REIMPRESIÓN[\s\S]*Lumma Fresh/);
+      assert.match(printed, /Recibido \$100\.00 MXN/);
+      assert.match(printed, /Cambio\s+\$10\.50 MXN/);
+      assert.doesNotMatch(printed, /USD|RFC|datos fiscales/);
+      await popup.close();
+      const journal = new DatabaseSync(path.join(portableHome, 'impresion', 'mock-jobs.sqlite'), { readOnly: true });
+      try {
+        assert.equal(journal.prepare('select count(*) as n from jobs where order_id=?').get(sale.id).n, 2);
+      } finally { journal.close(); }
+      console.log('PASS: installed Ventas reprints the original nonfiscal Lumma Fresh receipt in MXN without a second print-journal entry.');
+      await page.goto(`${base}/`);
       await page.getByRole('button', { name: 'Terminar turno' }).click();
       const closing = page.getByRole('dialog', { name: 'Cierre de caja' });
       await closing.getByLabel('Concepto del gasto').fill('Vasos de prueba');

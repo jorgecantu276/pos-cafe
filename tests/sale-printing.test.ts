@@ -23,20 +23,51 @@ const remove = (directory: string) => rmSync(directory, { recursive: true, force
 const testIssuer = { legalName:'EMISOR FICTICIO DE PRUEBA', rfc:'AAA010101AAA', taxRegime:'601 - General de Ley Personas Morales',
   establishmentAddress:'DOMICILIO FICTICIO DE PRUEBA',postalCode:'87380',city:'H. Matamoros, Tamaulipas' };
 
-test('Smoothies Bluetooth receipts fit 32 columns and have no fiscal placeholders or embedded commands', () => {
-  const document = customerSaleDocument(sale(), {}, { id: 'smoothies', title: 'POS Smoothies', ticketPrefix: 'POS' });
-  const bytes = bluetoothReceiptBytes({ ...document, sections: [...document.sections, ['Nota \u001b @']] });
+test('new Smoothies Bluetooth receipts use the Lumma Fresh layout and saved amounts in MXN', () => {
+  const order = sale();
+  Object.assign(order, { total: 167, ticket_number: 1, customer_name: 'Invitado', order_note: 'Nota \u001b @',
+    created_at: '2026-12-04T04:00:00Z', tender_mxn: 0, tender_usd: 10, exchange_rate: 18, change_mxn: 13 });
+  order.items = [{ id: 'item', quantity: 1, product: { id: 'smoothie', name: 'Smoothie de Plátano 16 oz', price: 167,
+    basePrice: 110, category: 'Smoothies', displayExtras: [{ name: 'Leche de almendras', price: 22 }, { name: 'Proteína de chocolate', price: 35 }] } }];
+  const document = customerSaleDocument(order, { issuer: testIssuer }, { id: 'smoothies', title: 'POS Smoothies', ticketPrefix: 'Ticket' });
+  const bytes = bluetoothReceiptBytes(document);
+  assert.equal(document.receiptLayout, 'lumma-fresh-v1');
   assert.equal(document.nonFiscal, true);
   assert.deepEqual([...bytes.subarray(0, 2)], [27, 64]);
-  const body = bytes.subarray(2).toString('ascii');
-  assert.doesNotMatch(body, /\[RFC|\u001b/);
-  assert.match(body, /COMPROBANTE NO FISCAL/);
-  assert.match(body, /TOTAL: \$220\.00 MXN/);
-  assert.ok(body.split('\n').every(line => line.length <= 32));
+  assert.ok(bytes.includes(Buffer.from([0x1d, 0x21, 0x11])));
+  assert.ok(bytes.includes(Buffer.from([0x1d, 0x21, 0x01])));
+  const body = bytes.subarray(2).toString('ascii').replace(/(?:\x1b[aEM]|\x1d!)[\x00\x01\x11]/g, '');
+  assert.doesNotMatch(body, /RFC|R.gimen|USD|\x1b|Tel.fono|INSTAGRAM|Cliente:/);
+  assert.match(body, /Lumma Fresh[\s\S]+TICKET DE VENTA[\s\S]+Folio 0001 - 03\/12\/2026/);
+  assert.match(body, /1 x Smoothie de Platano 16 oz +\$110\.00/);
+  assert.match(body, /Leche de almendras +\+\$22\.00/);
+  assert.match(body, /Proteina de chocolate +\+\$35\.00/);
+  assert.match(body, /TOTAL +\$167\.00 MXN\nRecibido \$180\.00 MXN\nCambio +\$13\.00 MXN/);
+  assert.match(body, /Prol\. 1 154, Aurora,\n87370 Heroica Matamoros, Tamps\.\s*$/);
+  assert.ok(body.split('\n').every(line => line.length <= 42));
+});
+
+test('previously saved Bluetooth receipts keep their original encoding', () => {
+  const bytes = bluetoothReceiptBytes({ title: 'Ticket', sections: [['POS SMOOTHIES', 'COMPROBANTE NO FISCAL', 'Nota \u001b @']] });
+  assert.deepEqual(bytes, Buffer.from('\x1b@POS SMOOTHIES\nCOMPROBANTE NO FISCAL\nNota   @\n\n\n\n', 'ascii'));
   const env = { POS_PRINT_MODE: 'windows', POS_PRINT_DATA_DIR: tmpdir(), POS_PRINT_SMOOTHIES_RECEIPT_PORT: 'COM4',
     POS_PRINT_SMOOTHIES_ENABLED_AT: '2026-10-30T16:19:00Z' };
   assert.equal(printConfig({ ...env, NEXT_PUBLIC_POS_PROFILE: 'smoothies' }).queues.customer, 'COM4');
   assert.throws(() => printConfig({ ...env, NEXT_PUBLIC_POS_PROFILE: 'cafe' }), /Bluetooth/);
+});
+
+test('Lumma Fresh receipt reconciles multiple units and keeps legacy extra prices included', () => {
+  const order = sale();
+  Object.assign(order, { tender_mxn: 68, tender_usd: 10, exchange_rate: 18, change_mxn: 28 });
+  const smooth = { id: 'smoothies', title: 'POS Smoothies', ticketPrefix: 'Ticket' };
+  const legacy = customerSaleDocument(order, {}, smooth).sections[0].join('\n');
+  assert.match(legacy, /2 × Iced coffee vainilla +\$220\.00/);
+  assert.match(legacy, /Leche de avena\n/);
+  order.items[0].product.basePrice = 95;
+  const itemized = customerSaleDocument(order, {}, smooth).sections[0].join('\n');
+  assert.match(itemized, /Iced coffee vainilla +\$190\.00/);
+  assert.match(itemized, /Leche de avena +\+\$30\.00/);
+  assert.match(itemized, /TOTAL +\$220\.00 MXN\nRecibido \$248\.00 MXN\nCambio +\$28\.00 MXN/);
 });
 
 test('a Windows UTF-8 BOM does not withhold an otherwise valid local issuer profile', () => {

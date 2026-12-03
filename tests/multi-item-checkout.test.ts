@@ -37,9 +37,16 @@ for(const {role,cash} of [
   {role:'cashier',cash:{total:30.60,rate:10.20,usd:3,change:0}},
   {role:'cashier',cash:{total:128.16,rate:16,usd:9,change:15.84}},
   {role:'cashier',cash:{total:130,rate:15.075,usd:9,change:5.68}},
+  {role:'cashier',cash:{total:167,rate:18,usd:10,change:13,smoothie:true}},
 ]) test(cash?`actual register: ${cash.total} MXN at ${cash.rate} accepts ${cash.usd} whole USD and returns ${cash.change} MXN`:`actual workspace ${role}: mixed drinks, distinct milk/notes and repeated cups produce one checkout and per-cup documents`,async()=>{
   const rate=cash?.rate??20;
-  const fixture=cash?{products:[{id:'cash-slice',name:'Rebanada cheesecake',price:cash.total,category:'Postres',is_active:true,customizable:false,wizard_steps:[]}],extras:[],expectedTotal:cash.total,
+  const smoothie = cash && 'smoothie' in cash;
+  const fixture=smoothie ? {
+    products:[{id:'banana',name:'Smoothie de Plátano 16oz',price:110,category:'Smoothies',is_active:true,customizable:true,wizard_steps:['Leche alternativa','Extras']}],
+    extras:[{id:'almond',name:'Leche de almendras',price:22,phase:'Leche alternativa',active:true},
+      {id:'protein',name:'Scoop Proteína Chocolate',price:35,phase:'Extras',active:true}],
+    expectedTotal:167,expectedLines:[{product_id:'banana',quantity:1,extra_ids:['almond','protein'],note:''}],
+  } : cash?{products:[{id:'cash-slice',name:'Rebanada cheesecake',price:cash.total,category:'Postres',is_active:true,customizable:false,wizard_steps:[]}],extras:[],expectedTotal:cash.total,
     expectedLines:[{product_id:'cash-slice',quantity:1,extra_ids:[],note:''}]}:JSON.parse(readFileSync(new URL('./fixtures/multi-item-order.json',import.meta.url),'utf8'));
   const dom=new JSDOM('<div id="root"></div>',{url:'http://127.0.0.1'});
   Object.defineProperty(dom.window.navigator,'locks',{value:{request:async(_key:string,_options:unknown,action:(lock:object)=>Promise<unknown>)=>action({})}});
@@ -66,6 +73,7 @@ for(const {role,cash} of [
       assert.ok(table in fixtures,`Unexpected table ${table}`);
       const query=Object.assign(Promise.resolve({data:fixtures[table],error:null}),{select:()=>query,eq:()=>query,order:()=>query,abortSignal:()=>query,single:()=>query,maybeSingle:()=>query});return query;
     },rpc:(name:string,args:{p_payload:checkout.CheckoutPayload})=>{
+      if(name==='pos_smoothies_special'){const result=Promise.resolve({error:null,data:null});return Object.assign(result,{abortSignal:()=>result});}
       if(name==='pos_inventory_register'){const result=Promise.resolve({error:null,data:{enabled:false,items:[]}});return Object.assign(result,{abortSignal:()=>result});}
       if(name==='get_register_shortcuts'){const result=Promise.resolve({error:null,data:{product_ids:[],revision:0}});return Object.assign(result,{abortSignal:()=>result});}
       if(name==='pos_drawer_status'){const result=Promise.resolve({error:null,data:{rate,active:{id:'local-shift',cashier_id:'mixed-user',cashier_name:'Prueba'},handoff:null,cashiers:[]}});return Object.assign(result,{abortSignal:()=>result});}
@@ -95,7 +103,7 @@ for(const {role,cash} of [
   imports['./ClipPaymentStatus'] = { default: ClipPaymentStatus, __esModule: true };
   imports['./RecentTickets'] = { default: RecentTickets, __esModule: true };
   const compiled=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2020,module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX,esModuleInterop:true}}).outputText;
-  const exports:{default?:ComponentType<{appearance:'workspace'}>}={},nodeRequire=createRequire(import.meta.url);
+  const exports:{default?:ComponentType<{appearance:'workspace'; smoothies?:boolean}>}={},nodeRequire=createRequire(import.meta.url);
   new Function('require','exports',compiled)((name:string)=>name === '@/components/ProductPhoto' ? {default:ProductPhoto,__esModule:true} : imports[name]??nodeRequire(name),exports);
   const root=createRoot(dom.window.document.getElementById('root')!);
   const click=async(element:Element)=>{await act(async()=>{element.dispatchEvent(new dom.window.MouseEvent('click',{bubbles:true}));});};
@@ -127,13 +135,21 @@ for(const {role,cash} of [
   }
   cart.useCartStore.getState().clearCart();
   try{
-    await act(async()=>root.render(createElement(exports.default!,{appearance:'workspace'})));
+    await act(async()=>root.render(createElement(exports.default!,{appearance:'workspace',smoothies:!!smoothie})));
     if(cash){
       await click(dom.window.document.querySelector('.workspace-product')!);
-      await click(button('Control de entrega: Elegir control'));await click(button('Control 1'));
-      await click(button('Cobrar'));await click(button('MXN + USD'));
+      if(smoothie){
+        await click(button('Leche de almendras+$22.00'));
+        await click(button('Scoop Proteína Chocolate+$35.00'));
+        await click(button('Agregar a la orden'));
+        assert.equal(cart.useCartStore.getState().getTotal(),167);
+      }else{
+        await click(button('Control de entrega: Elegir control'));await click(button('Control 1'));
+      }
+      await click(button('Cobrar'));await click(button(smoothie?'USD':'MXN + USD'));
       await click(button(`Recibir $${cash.usd} USD`));
-      assert.equal(dom.window.document.querySelector('.workspace-change')?.textContent,`Cambio$${cash.change.toFixed(2)}`);
+      assert.equal(dom.window.document.querySelector('footer .workspace-change')?.textContent,`Cambio${smoothie?' MXN':''}$${cash.change.toFixed(2)}`);
+      assert.equal(calls,0);
       await click(button('Confirmar pago'));
       assert.equal(payload?.tender_usd,cash.usd);assert.equal(payload?.tender_mxn,0);
       assert.equal(cart.useCartStore.getState().items.length,0);assert.deepEqual(alerts,[]);

@@ -1,5 +1,6 @@
 import type { SavedOrder } from './checkout';
 import { posProfile } from './pos-profile';
+import { receivedCashMXN } from './usd-cash';
 import receiptBranding from '../config/receipt-branding.json';
 
 export type PrintAudience = 'customer' | 'barista' | 'desserts';
@@ -27,7 +28,15 @@ export interface SalePrintDocument {
   receiptBranding?: { version: number; qrUrl: string; qrRows: string[] };
   issuerComplete?: boolean; testOnly?: boolean;
   nonFiscal?: boolean;
+  receiptLayout?: 'lumma-fresh-v1';
 }
+
+export function canReprintCustomerReceipt(document: SalePrintDocument | null | undefined, profileId: string): document is SalePrintDocument {
+  return Boolean(document && !document.testOnly && !document.kind && Array.isArray(document.sections)
+    && document.sections.length && document.sections.every(section => Array.isArray(section) && section.every(line => typeof line === 'string'))
+    && (document.issuerComplete === true || (profileId === 'smoothies' && document.nonFiscal === true)));
+}
+
 export interface SalePrintJob {
   orderId: string; ticket: string; audience: PrintAudience; queue: string;
   state: PrintState; message: string; attempts: number; updatedAt: string;
@@ -41,6 +50,76 @@ export function printDocumentProfile(audience: PrintAudience, document: SalePrin
 // Print documents come from the immutable, server-confirmed sale. No catalog lookups.
 const text = (value: unknown) => String(value ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim();
 const money = (value: number) => `$${value.toFixed(2)} MXN`;
+export const smoothiesReceiptColumns = 32;
+export const smoothiesItemColumns = 42;
+
+function smoothiesReceiptAmount(label: string, amount: string, columns: number): string[] {
+  if (label.length + amount.length + 2 <= columns) return [label + amount.padStart(columns - label.length)];
+  return [label, amount.padStart(columns)];
+}
+
+function lummaFreshReceipt(order: SavedOrder, ticket: string, testOnly: boolean): SalePrintDocument {
+  const lines: string[] = [], styles: PrintLineStyle[] = [];
+  const add = (line: string, style: PrintLineStyle = 'mono') => { lines.push(line); styles.push(style); };
+  const addAmount = (label: string, amount: string, style: PrintLineStyle = 'mono') => {
+    const itemized = style === 'drink' || style === 'modifier';
+    smoothiesReceiptAmount(label, amount, itemized ? smoothiesItemColumns : smoothiesReceiptColumns)
+      .forEach(line => add(line, style));
+  };
+  add('Lumma Fresh', 'brand');
+  add('');
+  add('TICKET DE VENTA', 'receipt-heading');
+  add('', 'separator');
+  if (testOnly) add('PRUEBA DE IMPRESIÓN · NO ES UNA VENTA', 'heading');
+  const date = new Date(order.created_at).toLocaleDateString('es-MX', {
+    timeZone: 'America/Matamoros', day: '2-digit', month: '2-digit', year: 'numeric',
+  });
+  add(`Folio ${ticket} · ${date}`);
+  const customer = text(order.customer_name);
+  if (customer && !/^(invitado|público en general)$/i.test(customer)) add(`Cliente: ${customer}`);
+  if (order.phone_order_id) add(`Pedido por teléfono: T${text(order.phone_folio).padStart(4, '0')}`);
+  if (order.pager_number != null) add(`CONTROL: ${order.pager_number}`, 'heading');
+  add('');
+  let grossCents = 0;
+  for (const { quantity, product } of order.items) {
+    const unitCents = Math.round(product.price * 100);
+    const baseCents = Math.round((product.basePrice ?? NaN) * 100);
+    const extras = product.displayExtras ?? [];
+    const itemized = Number.isFinite(baseCents) && baseCents >= 0
+      && extras.every(extra => Number.isFinite(extra.price) && extra.price >= 0)
+      && baseCents + extras.reduce((sum, extra) => sum + Math.round(extra.price * 100), 0) === unitCents;
+    grossCents += unitCents * quantity;
+    const itemAmount = ((itemized ? baseCents : unitCents) * quantity / 100).toFixed(2);
+    addAmount(`${quantity} × ${text(product.name)}`, `$${itemAmount}`, 'drink');
+    for (const extra of extras) {
+      const label = `  ${text(extra.name)}`;
+      const extraCents = Math.round(extra.price * 100);
+      if (itemized && extraCents) addAmount(label, `+$${(extraCents * quantity / 100).toFixed(2)}`, 'modifier');
+      else add(label, 'modifier');
+    }
+    if (product.note) add(`  ${text(product.note)}`);
+  }
+  if (order.order_note) add(`Nota: ${text(order.order_note)}`);
+  add('', 'separator');
+  const adjustment = grossCents - Math.round(order.total * 100);
+  if (adjustment) {
+    addAmount('Importe artículos', money(grossCents / 100));
+    addAmount('Ajuste', money(-adjustment / 100));
+  }
+  addAmount('TOTAL', money(order.total), 'receipt-total');
+  const payment = order.payment_method.toLowerCase();
+  if (payment !== 'efectivo') add(`Pago: ${text(order.payment_method)}`);
+  if (payment === 'efectivo' || payment === 'mixto') {
+    add(`Recibido ${money(receivedCashMXN(order.tender_mxn, order.tender_usd, order.exchange_rate))}`);
+    addAmount('Cambio', money(order.change_mxn), 'heading');
+  }
+  add('');
+  add('Prol. 1 154, Aurora,', 'footer');
+  add('87370 Heroica Matamoros, Tamps.', 'footer');
+  return { title: `Ticket #${ticket} CLIENTE`, sections: [lines], styles: [styles],
+    receiptLayout: 'lumma-fresh-v1', nonFiscal: true, issuerComplete: false, testOnly };
+}
+
 export function customerSaleDocument(order: SavedOrder, options: ReceiptOptions = {},
   profile: { id: string; title: string; ticketPrefix: string } = posProfile): SalePrintDocument {
   if (order.status !== 'completed' || !order.id || !order.items?.length
@@ -48,6 +127,11 @@ export function customerSaleDocument(order: SavedOrder, options: ReceiptOptions 
     || order.items.some(i => !Number.isInteger(i.quantity) || i.quantity < 1 || i.quantity > 1000
       || !i.product?.name || !Number.isFinite(i.product.price))) throw new Error('La venta no tiene un comprobante completo para imprimir.');
   const ticket = text(order.ticket_number).padStart(4, '0');
+  if (profile.id === 'smoothies') {
+    if (order.pager_number != null && (!Number.isInteger(order.pager_number) || order.pager_number < 1 || order.pager_number > 30))
+      throw new Error('Control de entrega inválido.');
+    return lummaFreshReceipt(order, ticket, options.testOnly === true);
+  }
   const date = new Date(order.created_at).toLocaleString('es-MX', { timeZone: 'America/Matamoros', dateStyle: 'short', timeStyle: 'short' });
   const issuer = options.issuer;
   const issuerComplete = validReceiptIssuer(issuer);
@@ -73,7 +157,7 @@ export function customerSaleDocument(order: SavedOrder, options: ReceiptOptions 
     add(`CONTROL: ${order.pager_number}`, 'receipt-heading');
   }
   add(text(order.order_type)); add('', 'separator');
-  add(profile.id === 'smoothies' ? 'CANT.    P.UNITARIO      IMPORTE' : 'CANT.      P.UNITARIO        IMPORTE');
+  add('CANT.      P.UNITARIO        IMPORTE');
   add('', 'separator');
   let grossCents = 0;
   for (const item of order.items) {
@@ -81,7 +165,7 @@ export function customerSaleDocument(order: SavedOrder, options: ReceiptOptions 
     add(text(item.product.name));
     const unitPrice = '$' + item.product.price.toFixed(2);
     const lineTotal = '$' + (lineCents / 100).toFixed(2);
-    add(`${String(item.quantity).padEnd(5)}${unitPrice.padStart(13)}${lineTotal.padStart(profile.id === 'smoothies' ? 14 : 17)}`);
+    add(`${String(item.quantity).padEnd(5)}${unitPrice.padStart(13)}${lineTotal.padStart(17)}`);
     for (const extra of item.product.displayExtras ?? []) add(`  + ${text(extra.name)} (incl.)`);
     if (item.product.note) add(`  ${text(item.product.note)}`);
   }
@@ -103,8 +187,6 @@ export function customerSaleDocument(order: SavedOrder, options: ReceiptOptions 
     add(`RFC: ${text(issuer.rfc)}`, 'issuer');
     add(`Régimen: ${text(issuer.taxRegime)}`, 'issuer'); add(text(issuer.establishmentAddress), 'issuer');
     add(`${text(issuer.city)} · C.P. ${text(issuer.postalCode)}`, 'issuer');
-  } else if (profile.id === 'smoothies') {
-    add('COMPROBANTE NO FISCAL', 'heading');
   } else {
     add('RFC: [RFC DEL EMISOR]', 'issuer');
     add('Régimen: [RÉGIMEN FISCAL]', 'issuer'); add('[DOMICILIO DEL ESTABLECIMIENTO]', 'issuer');
@@ -116,7 +198,7 @@ export function customerSaleDocument(order: SavedOrder, options: ReceiptOptions 
     add('Para el postre y una sonrisa,', 'quote'); add('siempre hay espacio.', 'quote');
     add('@_carinitomio', 'social');
   }
-  return { title: `${profile.ticketPrefix} #${ticket} CLIENTE`, sections: [receipt], styles: [receiptStyles], ...(profile.id === 'cafe' ? { receiptBranding } : {}), ...(profile.id === 'smoothies' && !issuerComplete ? { nonFiscal: true } : {}), issuerComplete, testOnly: options.testOnly === true };
+  return { title: `${profile.ticketPrefix} #${ticket} CLIENTE`, sections: [receipt], styles: [receiptStyles], ...(profile.id === 'cafe' ? { receiptBranding } : {}), issuerComplete, testOnly: options.testOnly === true };
 }
 
 export function saleDocuments(order: SavedOrder, options: ReceiptOptions = {}): SalePrintDocuments {

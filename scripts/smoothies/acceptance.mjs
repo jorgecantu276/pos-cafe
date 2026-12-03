@@ -13,7 +13,7 @@ import { lanOrigin } from '../customer/lan.mjs';
 const root = path.resolve(import.meta.dirname, '../..');
 const [zipFile, evidenceDirectory, referencePackage, ...extra] = process.argv.slice(2);
 assert.equal(process.platform, 'win32');
-assert.equal(process.version, 'v24.22.2');
+assert.equal(process.version, 'v24.22.3');
 assert.equal(process.env.POS_ACCEPTANCE_DISPOSABLE, '1', 'Run only on an explicitly enrolled disposable test computer, never a business PC.');
 assert.ok(zipFile && evidenceDirectory && referencePackage && !extra.length
   && [zipFile, evidenceDirectory, referencePackage].every(file => path.isAbsolute(file)),
@@ -65,7 +65,7 @@ assert.equal(release.product, 'smoothies');
 assert.equal(release.sourceDirty, false);
 assert.equal(release.familySourceDirty, false);
 const node = path.join(packageRoot, 'node.exe');
-assert.equal(execFileSync(node, ['-p', 'process.version'], { encoding: 'utf8', windowsHide: true }).trim(), 'v24.22.2');
+assert.equal(execFileSync(node, ['-p', 'process.version'], { encoding: 'utf8', windowsHide: true }).trim(), 'v24.22.3');
 const next = JSON.parse(await readFile(path.join(packageRoot, 'app/node_modules/next/package.json'), 'utf8'));
 assert.equal(next.version, '16.4.6', 'The shipped server must carry the patched Next.js dependency.');
 const install = () => execFileSync(powershell, [...ps, path.join(packageRoot, 'app/scripts/smoothies/Install-Smoothies.ps1'),
@@ -181,9 +181,10 @@ try {
   await writeFile(path.join(evidenceDirectory, 'acceptance.json'), JSON.stringify({
     result: 'pass', completedAt: new Date().toISOString(), version: release.appVersion, lanHttps: Boolean(lan), actualDeviceAcceptance: 'pending',
     sourceCommit: release.sourceCommit, familyRelease: release.familyRelease, packageId: release.id,
-    next: next.version, node: '24.22.2', zipSha256: createHash('sha256').update(await readFile(zipFile)).digest('hex'), filesSha256,
+    next: next.version, node: process.versions.node, zipSha256: createHash('sha256').update(await readFile(zipFile)).digest('hex'), filesSha256,
     checks: ['zip-build-equality', 'complete-file-index', 'exact-zip-install', 'private-config', 'launch-reuse', 'browser-offline', 'json-import',
       'opening-counts', 'photos', 'private-recipes', 'extra-scope', 'weekly-special', 'cash-sale',
+      'peso-change-before-payment', 'stored-nonfiscal-reprint',
       'closing', 'gzip', 'backup-attachment', 'full-restore', 'signed-live-update', 'docker-restart', 'installer-repair',
       ...(process.env.POS_TEST_BACKUP_EXPORT_DIR ? ['external-ciphertext-copy', 'external-copy-failure-local-preserved', 'external-copy-restart-retry'] : [])],
   }, null, 2));

@@ -3,7 +3,8 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { SavedOrder } from './checkout';
-import { saleDocuments, validReceiptIssuer, type ReceiptOptions, type SalePrintDocument } from './sale-printing';
+import { canReprintCustomerReceipt, customerSaleDocument, validReceiptIssuer, type ReceiptOptions, type SalePrintDocument } from './sale-printing';
+import { posProfile } from './pos-profile';
 import { AccessError, isAuthUnavailable } from './user-management';
 import { withDeadline } from './request-deadline';
 import { readReceiptIssuer } from './receipt-issuer-server';
@@ -11,7 +12,8 @@ import { printConfig } from './windows-print-server';
 import type { SaleItem } from './pos-types';
 
 function legacyReceipt(sale: { id: string; ticket_number: number; total: number; created_at: string; payment_method: string | null;
-  tender_mxn: number | null; tender_usd: number | null; exchange_rate: number | null; change_mxn: number | null; order_items: SaleItem[] }, options: ReceiptOptions) {
+  tender_mxn: number | null; tender_usd: number | null; exchange_rate: number | null; change_mxn: number | null; order_items: SaleItem[] },
+  options: ReceiptOptions, profile: typeof posProfile) {
   if (!sale.order_items?.length || sale.order_items.some(i => !Number.isFinite(Number(i.unit_price)) || !Number.isFinite(Number(i.total_price))
     || Math.round(Number(i.unit_price) * i.quantity * 100) !== Math.round(Number(i.total_price) * 100)))
     throw new AccessError('Esta venta antigua requiere conciliación del responsable.', 409);
@@ -23,10 +25,12 @@ function legacyReceipt(sale: { id: string; ticket_number: number; total: number;
       id: item.product_id || String(index), name: item.product_snapshot?.name || 'Producto histórico no identificado', price: Number(item.unit_price),
       category: '', note: item.notes || '',
     } })) };
-  const document = saleDocuments(order, options).customer;
+  const document = customerSaleDocument(order, options, profile);
+  const receivedUnknown = sale.tender_mxn == null || (Number(sale.tender_usd) > 0 && sale.exchange_rate == null);
   document.sections[0] = document.sections[0].map(line => {
-    if (sale.tender_mxn == null && line.startsWith('Recibido MXN:')) return 'Recibido MXN: no registrado';
-    if (sale.change_mxn == null && line.startsWith('Cambio:')) return 'Cambio: no registrado';
+    if (receivedUnknown && line.startsWith('Recibido MXN:')) return 'Recibido MXN: no registrado';
+    if (receivedUnknown && line.startsWith('Recibido ')) return 'Recibido no registrado';
+    if (sale.change_mxn == null && (line.startsWith('Cambio:') || line.startsWith('Cambio '))) return 'Cambio: no registrado';
     return line;
   });
   return document;
@@ -46,7 +50,8 @@ export function storedCustomerReceipt(owner: string, orderId: string): SalePrint
 }
 
 export async function handleReceiptRequest(request: Request, client: SupabaseClient,
-  options: { stored?: typeof storedCustomerReceipt; issuer?: () => ReceiptOptions['issuer'] } = {}) {
+  options: { stored?: typeof storedCustomerReceipt; issuer?: () => ReceiptOptions['issuer']; profile?: typeof posProfile } = {}) {
+  const product = options.profile ?? posProfile;
   const signal = AbortSignal.any([request.signal, AbortSignal.timeout(12_000)]);
   const { data: { user }, error } = await withDeadline(() => client.auth.getUser(), { signal });
   if (isAuthUnavailable(error)) throw new AccessError('No se pudo comprobar el acceso.', 503);
@@ -70,17 +75,17 @@ export async function handleReceiptRequest(request: Request, client: SupabaseCli
   if (!['completed', 'cancelled', 'canceled'].includes(sale.data.status)) throw new AccessError('Venta pendiente de revisión; no se puede emitir un ticket de venta.', 409);
   let document = (options.stored ?? storedCustomerReceipt)(sale.data.cashier_id, sale.data.id);
   let source: 'stored' | 'snapshot' | 'legacy' = 'stored';
-  if (!document || !document.issuerComplete || document.testOnly) {
-    const issuer = (options.issuer ?? readReceiptIssuer)();
-    if (!validReceiptIssuer(issuer)) throw new AccessError('Configura los datos fiscales del emisor para reimprimir.', 503);
+  if (!canReprintCustomerReceipt(document, product.id)) {
+    const issuer = product.id === 'smoothies' ? undefined : (options.issuer ?? readReceiptIssuer)();
+    if (product.id !== 'smoothies' && !validReceiptIssuer(issuer)) throw new AccessError('Configura los datos fiscales del emisor para reimprimir.', 503);
     // The immutable sale snapshot is still the source when no original local
     // document exists (for example, reprinting from another POS installation).
     if (sale.data.receipt_snapshot) {
       const order = { ...sale.data.receipt_snapshot, id: sale.data.id, ticket_number: sale.data.ticket_number, status: 'completed' } as SavedOrder;
-      document = saleDocuments(order, { issuer }).customer;
+      document = customerSaleDocument(order, { issuer }, product);
       source = 'snapshot';
     } else {
-      document = legacyReceipt(sale.data, { issuer });
+      document = legacyReceipt(sale.data, { issuer }, product);
       source = 'legacy';
     }
   }

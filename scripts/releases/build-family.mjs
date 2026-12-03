@@ -8,7 +8,7 @@ import { writeFamilyCandidate } from './family-evidence.mjs';
 const root = path.resolve(import.meta.dirname, '../..');
 const [cafeTarget, nativeCheckout, outputDirectory] = process.argv.slice(2);
 assert.equal(process.platform, 'win32');
-assert.equal(process.version, 'v24.22.2');
+assert.equal(process.version, 'v24.22.3');
 assert.ok([cafeTarget, nativeCheckout, outputDirectory].every(value => value && path.isAbsolute(value)),
   'Use node build-family.mjs <cafe-target-json> <papeleria-native-checkout> <new-output-directory>.');
 assert.ok(!existsSync(outputDirectory), 'Never overwrite an earlier release.');

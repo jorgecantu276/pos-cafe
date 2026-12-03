@@ -10,7 +10,7 @@ import { createRequire } from 'node:module';
 const root = path.resolve(import.meta.dirname, '../..');
 const [targetFile, destination] = process.argv.slice(2);
 assert.equal(process.platform, 'win32', 'Build the Windows release on Windows.');
-assert.equal(process.arch, 'x64'); assert.equal(process.version, 'v24.22.2');
+assert.equal(process.arch, 'x64'); assert.equal(process.version, 'v24.22.3');
 assert.ok(targetFile && path.isAbsolute(targetFile) && destination && path.isAbsolute(destination), 'Pass absolute target-config JSON and NEW output-folder paths.');
 assert.ok(!existsSync(destination), 'Never overwrite a previous release or print journal.');
 const target = JSON.parse(readFileSync(targetFile, 'utf8').replace(/^\uFEFF/, ''));

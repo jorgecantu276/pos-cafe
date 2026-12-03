@@ -8,6 +8,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { compareVersions, fileHash, printJournalsIdle, readSignedUpdate, runAutoUpdate, stageUpdate,
   verifyPackage } from '../scripts/smoothies/auto-update.mjs';
 import { verifyRestoreContract } from '../scripts/smoothies/restore-contract.mjs';
+import { canonicalDatabaseText, databaseMigrationPlan, packageDatabaseContract } from '../scripts/smoothies/database-contract.mjs';
 
 const { privateKey, publicKey } = generateKeyPairSync('ed25519');
 const publicPem = publicKey.export({ type: 'spki', format: 'pem' });
@@ -215,17 +216,46 @@ test('an unavailable update storage directory does not prevent opening the insta
     assert.deepEqual(launches, [baseline.id]);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
-test('restore resolves archived Smoothies migrations from their dedicated folder and rejects a changed SQL contract', async () => {
+test('package and database migration fingerprints remain stable across line endings and accept known legacy IDs', () => {
+  const snapshot = '{}\n';
+  const files = ['202611050023_base.sql', '202611140029_smoothies_setup.sql', '202612020030_smoothies_editable_rate.sql'];
+  const migrations = ['begin;\nselect 1;\ncommit;\n', 'begin;\nselect 2;\ncommit;\n', 'begin;\nselect 3;\ncommit;\n'];
+  const windows = migrations.map(canonicalDatabaseText);
+  const mixed = [...windows.slice(0, 2), migrations[2]];
+  const upgrades = files.slice(1);
+  const legacyRuntimeFingerprint = (schema: string, names: string[], sql: string[]) =>
+    createHash('sha256').update(JSON.stringify([schema, names,
+      sql.map((text) => text.replace(/^begin;\s*$/mi, '').replace(/^commit;\s*$/mi, ''))])).digest('hex');
+  const entries = (sql: string[]) => files.map((name, i) => [name, sql[i]]);
+  const expectedWindowsPackage = createHash('sha256').update(JSON.stringify([canonicalDatabaseText(snapshot), ...entries(windows)])).digest('hex');
+  assert.equal(packageDatabaseContract(snapshot, entries(migrations)), expectedWindowsPackage);
+  assert.equal(packageDatabaseContract(canonicalDatabaseText(snapshot), entries(mixed)), expectedWindowsPackage);
+  const plan = databaseMigrationPlan(snapshot, files, migrations, upgrades);
+  assert.equal(databaseMigrationPlan(canonicalDatabaseText(snapshot), files, mixed, upgrades).fingerprint, plan.fingerprint);
+  for (const [schema, sql] of [[snapshot, migrations], [canonicalDatabaseText(snapshot), windows], [canonicalDatabaseText(snapshot), mixed]] as const) {
+    assert.equal(plan.nextMigration(legacyRuntimeFingerprint(schema, files, sql)), files.length);
+    assert.equal(plan.nextMigration(legacyRuntimeFingerprint(schema, files.slice(0, -1), sql.slice(0, -1))), files.length - 1);
+  }
+  assert.equal(plan.nextMigration(legacyRuntimeFingerprint(snapshot, [], [])), -1);
+  assert.equal(plan.nextMigration(legacyRuntimeFingerprint(snapshot, files, [...migrations.slice(0, 2), 'select 4;'])), -1);
+});
+
+test('restore verifies archived hashes, accepts line-ending equivalents, and rejects a changed SQL contract', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'smoothies-restore-contract-'));
   try {
     await mkdir(path.join(root, 'migrations'));
     await mkdir(path.join(root, 'smoothies'));
-    const files = { 'schema.snapshot.json': '{}', 'migrations/202611050023_base.sql': 'select 1;',
-      'smoothies/202611140029_setup.sql': 'select 2;' };
+    const files = { 'schema.snapshot.json': '{}\r\n', 'migrations/202611050023_base.sql': 'select 1;\r\n',
+      'smoothies/202611140029_setup.sql': 'select 2;\r\n' };
     for (const [name, content] of Object.entries(files)) await writeFile(path.join(root, name), content);
     const contract = { files: Object.fromEntries(Object.entries(files).map(([name, content]) =>
       [name.replace('smoothies/', 'migrations/'), { content, sha256: createHash('sha256').update(content).digest('hex') }])) };
     await verifyRestoreContract(contract, root);
+    await writeFile(path.join(root, 'smoothies/202611140029_setup.sql'), 'select 2;\n');
+    await verifyRestoreContract(contract, root);
+    await assert.rejects(verifyRestoreContract({ files: {
+      ...contract.files, 'schema.snapshot.json': { content: '{}\r\n', sha256: '0'.repeat(64) },
+    } }, root), /dañado/);
     await writeFile(path.join(root, 'smoothies/202611140029_setup.sql'), 'changed');
     await assert.rejects(verifyRestoreContract(contract, root), /no coincide/);
   } finally { await rm(root, { recursive: true, force: true }); }

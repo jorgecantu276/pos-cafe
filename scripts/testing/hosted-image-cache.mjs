@@ -7,6 +7,11 @@ import { dockerCheck, realDockerExecutable, run } from '../staging/runtime.mjs';
 
 const repositories = new Set(['postgres', 'gotrue', 'postgrest', 'storage-api', 'kong']);
 const digestPattern = /^sha256:[a-f0-9]{64}$/;
+const directImages = new Map([
+  ['ghcr.io/supabase/gotrue:v2.199.0@sha256:85c8323c05854ba911a8b2968c513e7e1b4cf7ebf75a30124ae923e7127cf01f', 'gotrue'],
+  ['ghcr.io/supabase/storage-api:v1.104.1@sha256:8b0430fabb341cee5c3d1ce2127b550caf1c5d117dd2e285e7ae2bb0f25a0b4b', 'storage-api'],
+  ['docker.io/kong/kong:3.9.5@sha256:4bbd3148c708da48a8495bc75d86b4863e62ca056b9f22d6ff52e982a2446da1', 'kong'],
+]);
 const indexes = new Set(['application/vnd.oci.image.index.v1+json', 'application/vnd.docker.distribution.manifest.list.v2+json']);
 const manifests = new Set(['application/vnd.oci.image.manifest.v1+json', 'application/vnd.docker.distribution.manifest.v2+json']);
 const accept = [...indexes, ...manifests].join(', ');
@@ -18,10 +23,12 @@ export function originalImages(values) {
   assert.equal(values.length, 5, 'Exactly the five managed Compose images are eligible.');
   const seen = new Set();
   return values.map(original => {
+    const direct = directImages.get(original);
     const match = /^public\.ecr\.aws\/supabase\/([a-z-]+):([A-Za-z0-9_][A-Za-z0-9_.-]{0,127})$/.exec(original);
-    assert.ok(match && repositories.has(match[1]) && match[2] !== 'latest', 'Only exact original managed Supabase tags are eligible.');
-    assert.ok(!seen.has(match[1]), 'Duplicate managed repository.'); seen.add(match[1]);
-    return { original, name: match[1], tag: match[2], mirror: 'ghcr.io/supabase/' + match[1] };
+    assert.ok(direct || (match && repositories.has(match[1]) && match[2] !== 'latest'), 'Only exact managed image references are eligible.');
+    const name = direct || match[1];
+    assert.ok(!seen.has(name), 'Duplicate managed repository.'); seen.add(name);
+    return direct ? { original, name, direct: true } : { original, name, tag: match[2], mirror: 'ghcr.io/supabase/' + name };
   });
 }
 
@@ -119,6 +126,7 @@ export async function cacheExactImages(values, { metadata, docker, hostCheck }) 
   await hostCheck();
   // Finish every original/mirror comparison before the first cache mutation.
   for (const image of images) {
+    if (image.direct) continue;
     const originalIndex = await metadata('public.ecr.aws', image.name, image.tag);
     const mirrorIndex = await metadata('ghcr.io', image.name, image.tag);
     const originalChild = await metadata('public.ecr.aws', image.name, selectedChild(originalIndex).digest);
@@ -152,7 +160,9 @@ export async function cacheExactImages(values, { metadata, docker, hostCheck }) 
     loadedImage(await inspect(proof.original), proof);
     proof.cacheAction = 'loaded-identical';
   }
-  return proofs;
+  // Compose must still fetch non-ECR immutable references from their original
+  // registries after the ECR-only quota workaround.
+  return [...proofs, ...images.filter(image => image.direct).map(image => ({ ...image, cacheAction: 'original-pull-only' }))];
 }
 
 /** @param {Record<string, string | undefined>} env */
@@ -179,7 +189,7 @@ export async function ownedPath(file, temporary, existing) {
   assert.ok(!canonicalRelative.startsWith('..') && !path.isAbsolute(canonicalRelative), 'The canonical cache directory escaped the temporary root.');
 }
 async function main() {
-  hostedCacheEnvironment(); assert.equal(process.version, 'v24.22.2');
+  hostedCacheEnvironment(); assert.equal(process.version, 'v24.22.3');
   const [compose, receiptFile, ...extra] = process.argv.slice(2); assert.ok(compose && receiptFile && !extra.length);
   const temporary = path.resolve(process.env.RUNNER_TEMP);
   await ownedPath(compose, temporary, true); await ownedPath(receiptFile, temporary, false);
@@ -192,7 +202,7 @@ async function main() {
   const engine = JSON.parse(await readFile(process.env.POS_TEST_WSL_RECEIPT, 'utf8'));
   await writeFile(receiptFile, JSON.stringify({ protocol: 1, result: 'pass', runId: process.env.GITHUB_RUN_ID, job: process.env.GITHUB_JOB,
     sourceCommit: process.env.GITHUB_SHA, owner: engine.owner, daemonId: engine.daemonId, images }, null, 2), { flag: 'wx', mode: 0o600 });
-  console.log('Verified byte-identical official cache for all five original managed images.');
+  console.log('Verified byte-identical official cache for the managed ECR images. Original Compose pull is still required.');
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   main().catch(error => { console.error(error.message); process.exitCode = 1; });

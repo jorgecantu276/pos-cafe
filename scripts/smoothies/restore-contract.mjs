@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { sha256 } from '../../lib/business-backup-format.mjs';
+import { canonicalDatabaseText } from './database-contract.mjs';
 
 export async function verifyRestoreContract(contract, contractDirectory) {
   const migrations = (await Promise.all(['migrations', 'smoothies'].map(async folder =>
@@ -12,7 +13,9 @@ export async function verifyRestoreContract(contract, contractDirectory) {
   assert.deepEqual([...physicalFiles.keys()].sort(), Object.keys(contract.files).sort(),
     'La lista de migraciones de esta version no coincide con la copia.');
   for (const [name, file] of Object.entries(contract.files)) {
-    assert.equal(sha256(await readFile(path.join(contractDirectory, physicalFiles.get(name)))), file.sha256,
+    assert.equal(sha256(Buffer.from(file.content)), file.sha256, `El contrato de la copia está dañado: ${name}`);
+    const installed = await readFile(path.join(contractDirectory, physicalFiles.get(name)), 'utf8');
+    assert.equal(canonicalDatabaseText(installed), canonicalDatabaseText(file.content),
       `La version local no coincide con la copia: ${name}`);
   }
 }

@@ -8,7 +8,7 @@ import {execFileSync,spawn,spawnSync} from 'node:child_process';
 const [folder,expectedCommit]=process.argv.slice(2);
 assert.ok(process.platform==='win32'&&folder&&path.isAbsolute(folder)&&/^[a-f0-9]{40}$/.test(expectedCommit??''),'Pass a prepared Windows client release and its reviewed full commit.');
 const manifest=JSON.parse(readFileSync(path.join(folder,'release.json'),'utf8'));
-assert.equal(manifest.fixtureOnly,false);assert.equal(manifest.sourceDirty,false);assert.equal(manifest.sourceCommit,expectedCommit);assert.equal(manifest.node,'v24.22.2');
+assert.equal(manifest.fixtureOnly,false);assert.equal(manifest.sourceDirty,false);assert.equal(manifest.sourceCommit,expectedCommit);assert.equal(manifest.node,'v24.22.3');
 assert.equal(new URL(manifest.supabaseUrl).protocol,'https:');
 const scratch=mkdtempSync(path.join(tmpdir(),'pos-client-verification-')),relocated=path.join(scratch,'release');
 cpSync(folder,relocated,{recursive:true});

@@ -7,7 +7,9 @@ import path from 'node:path';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { JSDOM } from 'jsdom';
 import type { SavedOrder } from '../lib/checkout';
-import { saleDocuments } from '../lib/sale-printing';
+import { canReprintCustomerReceipt, customerSaleDocument, saleDocuments } from '../lib/sale-printing';
+import { selectPosProfile } from '../lib/pos-profile';
+import { printStyles } from '../lib/printing';
 import { PrintJournal } from '../lib/print-journal-server';
 import { handleReceiptRequest, storedCustomerReceipt } from '../lib/receipt-reprint-server';
 import { renderReceiptReprint } from '../lib/receipt-reprint';
@@ -72,6 +74,50 @@ test('a missing local original rebuilds from immutable sale snapshot; legacy mis
   assert.doesNotMatch(text, /Cambio: \$0\.00/);
   await assert.rejects(handleReceiptRequest(request(), f.client, { stored: () => undefined, issuer: () => undefined }), /datos fiscales/);
 });
+
+test('Lumma Fresh reprints use the frozen nonfiscal ticket in 58 mm and preserve MXN amounts', async () => {
+  const f = fixture(), profile = selectPosProfile('smoothies');
+  const original = customerSaleDocument({ ...order, tender_mxn: 0, tender_usd: 5 }, {}, profile);
+  const unchanged = JSON.stringify(original);
+  f.state.status = 'cancelled';
+  const result = await handleReceiptRequest(request(), f.client, {
+    profile, stored: () => original, issuer: () => assert.fail('The nonfiscal copy must not query an issuer'),
+  });
+  assert.equal(result.source, 'stored');
+  assert.equal(JSON.stringify(result.document), unchanged);
+  assert.equal(canReprintCustomerReceipt(result.document, 'smoothies'), true);
+  assert.equal(canReprintCustomerReceipt(result.document, 'cafe'), false);
+  assert.match(printStyles('receipt-58mm'), /width: 58mm/);
+  const dom = new JSDOM(renderReceiptReprint(result.document, result.status, result.source));
+  try {
+    const text = dom.window.document.body.textContent!;
+    assert.match(text, /REIMPRESIÓN[\s\S]*VENTA CANCELADA[\s\S]*Lumma Fresh/);
+    assert.match(text, /Recibido \$100\.00 MXN[\s\S]*Cambio\$20\.00 MXN/);
+    assert.match(text, /Prol\. 1 154, Aurora,/);
+    assert.doesNotMatch(text, /USD|RFC|Instagram|datos fiscales/);
+    assert.equal(dom.window.document.querySelector('script, img, svg'), null);
+    assert.equal(JSON.stringify(original), unchanged);
+  } finally { dom.window.close(); }
+});
+
+test('Smoothies retains older nonfiscal copies and rebuilds missing copies without fiscal data', async () => {
+  const f = fixture(), profile = selectPosProfile('smoothies');
+  const older = { title: 'Ticket #1234 CLIENTE', sections: [['POS SMOOTHIES', 'Recibido USD: $5.00']], nonFiscal: true };
+  const issuerUnavailable = () => assert.fail('No fiscal lookup for Smoothies');
+  const stored = await handleReceiptRequest(request(), f.client, { profile, issuer: issuerUnavailable, stored: () => older });
+  assert.equal(stored.source, 'stored');
+  assert.deepEqual(stored.document, older);
+  const options = { profile, issuer: issuerUnavailable, stored: () => ({ ...older, testOnly: true }) };
+  const rebuilt = await handleReceiptRequest(request(), f.client, options);
+  assert.equal(rebuilt.source, 'snapshot');
+  assert.deepEqual(rebuilt.document, customerSaleDocument(order, {}, profile));
+  assert.doesNotMatch(renderReceiptReprint(rebuilt.document, rebuilt.status, rebuilt.source), /datos fiscales/);
+  f.state.snapshot = null;
+  const legacy = await handleReceiptRequest(request(), f.client, options);
+  assert.equal(legacy.source, 'legacy');
+  assert.match(legacy.document.sections.flat().join('\n'), /Recibido no registrado\nCambio: no registrado/);
+});
+
 
 test('reprints enforce caller, active role, own-sale boundary, valid selector and pending-sale rejection', async () => {
   const f = fixture(), options = { stored: () => saleDocuments(order, { issuer }).customer };

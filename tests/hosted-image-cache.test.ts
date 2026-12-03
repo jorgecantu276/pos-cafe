@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { mkdtemp, mkdir, symlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -55,7 +55,7 @@ test('official-image proof checks raw child hashes, unique platform, exact confi
   for (const invalid of [[...refs.slice(0,4)], [...refs.slice(0,4), refs[0]], [...refs.slice(0,4), 'ghcr.io/supabase/kong:2.8.1'], [...refs.slice(0,4), 'public.ecr.aws/supabase/kong:latest']]) assert.throws(() => originalImages(invalid));
 });
 
-function environment(options: { missingProof?: string; existingMismatch?: boolean; wrongLoadedArch?: boolean; wrongLoadedId?: boolean } = {}) {
+function environment(options: { missingProof?: string; existingMismatch?: boolean; wrongLoadedArch?: boolean; wrongLoadedId?: boolean; mirrored?: number } = {}) {
   const records = new Map(originalImages(refs).map(image => [image.name, fixture(image.name)]));
   const images = new Map<string, { Id: string; Os: string; Architecture: string; RepoDigests: string[] }>();
   const events: string[] = [];
@@ -67,7 +67,7 @@ function environment(options: { missingProof?: string; existingMismatch?: boolea
   const docker = async (args: string[]) => {
     events.push(args[0]);
     if (args[0] === 'pull') {
-      assert.equal(events.filter(value => value === 'metadata').length, 20, 'All five proofs must precede mutation.');
+      assert.equal(events.filter(value => value === 'metadata').length, 4 * (options.mirrored ?? 5), 'All mirror proofs must precede mutation.');
       assert.deepEqual(args.slice(1,3), ['--platform','linux/amd64']);
       const ref = args[3], name = ref.split('/').at(-1)!.split('@')[0];
       assert.match(ref, /^ghcr\.io\/supabase\/[a-z-]+@sha256:[a-f0-9]{64}$/);
@@ -95,6 +95,25 @@ test('exact cache verifies all five proofs then pulls immutable children and tag
   const repeated = await cacheExactImages(refs, io);
   assert.equal(repeated.filter(value => value.cacheAction === 'existing-identical').length, 5);
   assert.equal(io.events.filter(value => value === 'pull').length, 5, 'An identical existing alias needs no new pull or retag.');
+});
+
+test('the revised Compose caches only Supabase ECR images and never substitutes pinned original registries', async () => {
+  const compose = await readFile(new URL('../scripts/smoothies/supabase/compose.yml', import.meta.url), 'utf8');
+  const current = [...compose.matchAll(/^\s+image: (.+)$/gm)].map(([, reference]) => reference.trim());
+  const kong = current.find(reference => reference.startsWith('docker.io/kong/kong:'));
+  assert.ok(kong, 'The product template must carry the pinned Kong reference.');
+  const io = environment({ mirrored: 2 });
+  const proofs = await cacheExactImages(current, io);
+  assert.equal(proofs.length, 5);
+  assert.equal(io.events.filter(value => value === 'pull').length, 2);
+  assert.equal(io.events.filter(value => value === 'tag').length, 2);
+  assert.deepEqual(proofs.filter(image => image.cacheAction === 'original-pull-only').map(image => image.name).sort(), [
+    'gotrue', 'kong', 'storage-api',
+  ]);
+  assert.deepEqual(proofs.find(image => image.name === 'kong'), {
+    original: kong, name: 'kong', direct: true, cacheAction: 'original-pull-only',
+  });
+  assert.throws(() => originalImages(current.map(image => image === kong ? kong.replace(/@.*/, '') : image)));
 });
 
 test('missing upstream proof, foreign original, wrong loaded config and wrong platform fail closed', async () => {
