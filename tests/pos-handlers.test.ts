@@ -13,10 +13,10 @@ import { pendingSalePrints, rememberSalePrint } from '../lib/sale-printing';
 import {beginPhoneRequest,completePhoneRequest,getPhoneOrder,phoneRequestKey,readPhoneRequest,submitPhoneRequest,validPhoneContact,type PhoneOrder,type PhoneRequest} from '../lib/phone-orders';
 import { createCartStore,customizeProduct, useCartStore, type CartItem } from '../store/useCartStore';
 import {bindCartDraft,cartDraftKey} from '../lib/cart-draft';
-import {receivedCashMXN} from '../lib/usd-cash';
+import {parseCashAmount,receivedCashMXN} from '../lib/usd-cash';
 
 test('opening and closing denomination counts use the same decimal conversion as checkout',()=>{
-  const count=handler('calculateTotalCash',{breakdown:{100:1},dollarsInBox:9,exchangeRate:'15.075',parseAmount:Number,receivedCashMXN});
+  const count=handler('calculateTotalCash',{breakdown:{100:1},drawerDollars:parseCashAmount('9,00'),exchangeRate:'15.075',parseAmount:Number,receivedCashMXN});
   assert.equal(count(),235.68);
 });
 
@@ -511,7 +511,7 @@ test('direct logout preserves expense and uncertain closing records for the same
 
 test('a confirmed close leaves sign-out optional; retrying sign-out never saves or prints twice',async()=>{
   const shiftSaved={current:false};
-  let saves=0,prints=0,logouts=0,redirects=0,dialogs=0,saved=false,showCount=true,exitError=false;
+  let saves=0,prints=0,logouts=0,redirects=0,dialogs=0,checkpoints=0,saved=false,showCount=true,exitError=false;
   const logout=handler('handleLogout',{
     shiftSaved,logoutInFlight:{current:false},setSigningOut:()=>{},setLogoutError:(v:boolean)=>{exitError=v;},
     supabase:{auth:{signOut:async(options:unknown)=>{
@@ -524,7 +524,7 @@ test('a confirmed close leaves sign-out optional; retrying sign-out never saves 
   const finishClose=handler('finishClose',{
     shiftSaved,shiftSummary:{current:{}},cartDraft:{current:null},clearCart:()=>{},setRegisterId:()=>{},
     setShowCierre:(v:boolean)=>{showCount=v;},setCloseCheck:()=>{},
-    setSavedExit:(action:string)=>{assert.equal(action,'close');saved=true;},fetch:async()=>({ok:true}),
+    setSavedExit:(action:string)=>{assert.equal(action,'close');saved=true;},checkpointClosedShift:()=>{checkpoints++;},
   });
   const close=handler('handleSaveAndClose',{
     shiftSaved,closingShift:{current:false},expenseInFlight:{current:false},expenseError:null,shiftSummary:{current:{}},
@@ -543,6 +543,7 @@ test('a confirmed close leaves sign-out optional; retrying sign-out never saves 
   await logout();
   assert.equal(exitError,false);assert.equal(redirects,1);
   assert.deepEqual({saves,prints,dialogs,logouts},{saves:1,prints:1,dialogs:1,logouts:2});
+  assert.equal(checkpoints,1);
 });
 
 test('Smoothies sends exactly one cut to its printer after saving, without opening a print window', async () => {

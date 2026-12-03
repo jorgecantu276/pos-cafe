@@ -16,7 +16,7 @@ assert.ok([root, packageRoot, evidenceDirectory].every(value => value && path.is
 const json = async file => JSON.parse((await readFile(file, 'utf8')).replace(/^\uFEFF/, ''));
 const baseline = await json(path.join(root, 'release.json'));
 const installed = path.join(root, 'versiones', baseline.id);
-const { runAutoUpdate, acquireIdle } = await import(pathToFileURL(path.join(installed, 'app/scripts/smoothies/auto-update.mjs')));
+const { runAutoUpdate, acquireIdle, launchWindows } = await import(pathToFileURL(path.join(installed, 'app/scripts/smoothies/auto-update.mjs')));
 const scratch = await mkdtemp(path.join(path.dirname(root), 'update-acceptance-'));
 const candidateFolder = path.join(scratch, 'candidate');
 await cp(packageRoot, candidateFolder, { recursive: true });
@@ -95,6 +95,26 @@ const source = async url => {
   assert.equal(url, zipUrl);
   return zipBytes;
 };
+let idleStage = 'unattempted', launchStage = 'unattempted';
+async function recordIdle(env, options) {
+  idleStage = 'checking';
+  try {
+    const release = await acquireIdle(env, options);
+    idleStage = 'acquired';
+    return release;
+  } catch (error) {
+    idleStage = ['La caja esta ocupada.', 'La caja tiene operaciones pendientes.', 'La caja aun no tiene un diario de impresion.'].includes(error.message)
+      ? error.message : 'gate-error';
+    throw error;
+  }
+}
+async function recordLaunch(installRoot, release) {
+  const version = release.id === candidate.id ? 'candidate' : 'baseline';
+  launchStage = `${version}-starting`;
+  const running = await launchWindows(installRoot, release);
+  launchStage = `${version}-${running.ready ? 'ready' : 'failed'}`;
+  return running;
+}
 let running, currentShift;
 try {
   await mkdir(path.join(root, 'actualizaciones'), { recursive: true });
@@ -106,7 +126,7 @@ try {
     await rm(path.join(root, 'actualizaciones', name), { force: true });
   const status = ok(await api.rpc('pos_drawer_status'));
   currentShift = ok(await api.rpc('pos_open_shift', { p_request: randomUUID(), p_cash: 0, p_rate: status.rate ?? 1 }));
-  running = runAutoUpdate({ root, source, interval: 15 * 60_000, idleInterval: 500 });
+  running = runAutoUpdate({ root, source, idle: recordIdle, launch: recordLaunch, interval: 15 * 60_000, idleInterval: 500 });
   await eventually(async () => (await probe())?.packageId === baseline.id, 'The real baseline process did not start.');
   const initialIdentity = await probe();
   await eventually(async () => Boolean(await lstat(path.join(root, 'actualizaciones/prepared.json')).catch(() => null)),
@@ -119,9 +139,19 @@ try {
   ok(await api.rpc('pos_close_shift', { p_register: currentShift.id, p_counted: summary.expected_cash,
     p_expenses: summary.expenses, p_preview: summary }));
   currentShift = null;
-  await eventually(async () => (await probe())?.packageId === candidate.id
-    && (await json(path.join(root, 'release.json'))).id === candidate.id,
-  'The closed register did not switch to the actual candidate process.');
+  try {
+    await eventually(async () => (await probe())?.packageId === candidate.id
+      && (await json(path.join(root, 'release.json'))).id === candidate.id,
+    'The closed register did not switch to the actual candidate process.');
+  } catch {
+    const active = (await probe().catch(() => null))?.packageId;
+    const state = await json(path.join(root, 'actualizaciones/state.json')).catch(() => null);
+    let pendingPrints = 'unavailable';
+    try { pendingPrints = String(journalRows().filter(job => !['submitted','cancelled'].includes(job.state)).length); }
+    catch { /* The earlier updater phase is still available when the journal query fails. */ }
+    const runningVersion = !active ? 'none' : active === candidate.id ? 'candidate' : active === baseline.id ? 'baseline' : 'other';
+    throw Error(`The closed register did not switch. idle=${idleStage}; launch=${launchStage}; active=${runningVersion}; pendingPrints=${pendingPrints}; candidateRejected=${state?.rejected?.includes(candidate.id) ?? false}.`);
+  }
   assert.notEqual((await probe()).instanceToken, initialIdentity.instanceToken);
   assert.equal(ok(await api.from('orders').select('id')).length, 1);
   assert.deepEqual(await readFile(path.join(root, 'instalacion.env')), privateBefore);
