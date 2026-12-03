@@ -12,10 +12,24 @@ export interface PrintAdapter { prepare(job: SalePrintJob, document: SalePrintDo
 export type PrintRecoveryAction = 'retry' | 'confirm_printed' | 'replace_missing';
 export interface PrintRecovery { requestId: string; actor: string; owner: string; orderId: string; audience: PrintAudience; action: PrintRecoveryAction; reason: string }
 export interface PrintRecoveryAudit extends PrintRecovery { previousState: string; createdAt: string; ticket: string }
+export interface PrintUsbReroute {
+  requestId: string; actor: string; owner: string; orderId: string; reason: string;
+  previousQueue: string; targetQueue: string; targetBinding: string;
+}
+export interface PrintUsbRerouteAudit extends Omit<PrintUsbReroute, 'targetBinding'> {
+  action: 'reroute_usb'; audience: 'customer'; previousState: 'blocked'; createdAt: string; ticket: string;
+}
 export class PrintCopyPending extends Error {
   constructor() { super('Hay una impresión pendiente. Revisa su estado antes de pedir otra copia.'); }
 }
 interface ExclusiveCopies { originalId: string; copyPrefix: string }
+export const isSerialPrintQueue = (value: unknown): value is string => typeof value === 'string' && /^COM[1-9]\d{0,2}$/.test(value);
+const originalSaleId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+// A replacement can move a submitted or uncertain job back to blocked. Its
+// durable recovery history must still exclude it from a pre-dispatch reroute.
+const usbReroutePredicate = `j.audience='customer' AND j.state='blocked' AND NOT EXISTS (
+  SELECT 1 FROM recovery_audit a WHERE a.order_id=j.order_id AND a.audience=j.audience
+  AND (a.action<>'retry' OR a.previous_state NOT IN ('queued','blocked','preparing')))`;
 export function receiptPrintGroup(orderId: string): ExclusiveCopies {
   const originalId = orderId.toLowerCase();
   return { originalId, copyPrefix: `receipt-copy:${originalId}:` };
@@ -47,7 +61,11 @@ export class PrintJournal {
         PRIMARY KEY(order_id,audience));
       CREATE TABLE IF NOT EXISTS recovery_audit (
         request_id TEXT PRIMARY KEY, actor TEXT NOT NULL, owner TEXT NOT NULL, order_id TEXT NOT NULL, audience TEXT NOT NULL,
-        action TEXT NOT NULL, reason TEXT NOT NULL, previous_state TEXT NOT NULL, created_at TEXT NOT NULL);`);
+        action TEXT NOT NULL, reason TEXT NOT NULL, previous_state TEXT NOT NULL, created_at TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS usb_reroute_audit (
+        request_id TEXT PRIMARY KEY, actor TEXT NOT NULL, owner TEXT NOT NULL, order_id TEXT NOT NULL,
+        previous_queue TEXT NOT NULL, target_queue TEXT NOT NULL, target_binding TEXT NOT NULL,
+        reason TEXT NOT NULL, created_at TEXT NOT NULL);`);
   }
   close() { this.db.close(); }
   private now() { return new Date(this.clock()).toISOString(); }
@@ -91,6 +109,50 @@ export class PrintJournal {
         audience: row.audience as PrintAudience, action: row.action as PrintRecoveryAction, reason: row.reason,
         previousState: row.previous_state, createdAt: row.created_at,ticket:row.ticket }));
   }
+  usbRerouteHistory(): PrintUsbRerouteAudit[] {
+    return (this.db.prepare(`SELECT a.*,j.ticket FROM usb_reroute_audit a
+      JOIN jobs j ON j.order_id=a.order_id AND j.audience='customer' AND j.owner=a.owner
+      ORDER BY a.created_at DESC,a.request_id DESC LIMIT 50`).all() as Record<string,string>[])
+      .map(row => ({ requestId:row.request_id,actor:row.actor,owner:row.owner,orderId:row.order_id,
+        action:'reroute_usb',audience:'customer',previousState:'blocked',reason:row.reason,createdAt:row.created_at,
+        previousQueue:row.previous_queue,targetQueue:row.target_queue,ticket:row.ticket }));
+  }
+  usbRerouteCandidates(): Set<string> {
+    const rows = this.db.prepare(`SELECT j.order_id,j.queue FROM jobs j WHERE ${usbReroutePredicate}`)
+      .all() as Pick<Row, 'order_id' | 'queue'>[];
+    return new Set(rows.filter(row => originalSaleId.test(row.order_id) && isSerialPrintQueue(row.queue)).map(row => row.order_id));
+  }
+  usbRerouteBinding(owner: string, orderId: string): string | undefined {
+    const row = this.db.prepare(`SELECT target_binding FROM usb_reroute_audit WHERE owner=? AND order_id=?
+      ORDER BY created_at DESC,request_id DESC LIMIT 1`).get(owner, orderId) as { target_binding: string } | undefined;
+    return row?.target_binding;
+  }
+  rerouteBlockedOriginalToUsb(input: PrintUsbReroute) {
+    if (!originalSaleId.test(input.orderId) || !isSerialPrintQueue(input.previousQueue) || input.previousQueue === input.targetQueue)
+      throw new Error('Selecciona un ticket original de la conexión anterior.');
+    const conflict = 'La solicitud de cambio pertenece a otra revisión.';
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const old = this.db.prepare('SELECT * FROM usb_reroute_audit WHERE request_id=?').get(input.requestId) as Record<string,string> | undefined;
+      if (old) {
+        if (old.actor !== input.actor || old.owner !== input.owner || old.order_id !== input.orderId || old.reason !== input.reason
+          || old.previous_queue !== input.previousQueue || old.target_queue !== input.targetQueue || old.target_binding !== input.targetBinding)
+          throw new Error(conflict);
+        this.db.exec('COMMIT'); return;
+      }
+      if (this.db.prepare('SELECT 1 FROM recovery_audit WHERE request_id=?').get(input.requestId)) throw new Error(conflict);
+      const now = this.now();
+      const changed = this.db.prepare(`UPDATE jobs AS j SET queue=?,claim=NULL,lease=0,updated=?,message=?
+        WHERE j.order_id=? AND j.owner=? AND j.queue=? AND ${usbReroutePredicate}`)
+        .run(input.targetQueue, now, 'Impresora USB asignada. Reintenta el ticket original para imprimirlo.',
+          input.orderId, input.owner, input.previousQueue);
+      if (!changed.changes) throw new Error('El ticket cambió de estado o pudo haberse enviado. Actualiza la lista y revisa su historial.');
+      this.db.prepare(`INSERT INTO usb_reroute_audit (request_id,actor,owner,order_id,previous_queue,target_queue,target_binding,reason,created_at)
+        VALUES(?,?,?,?,?,?,?,?,?)`)
+        .run(input.requestId,input.actor,input.owner,input.orderId,input.previousQueue,input.targetQueue,input.targetBinding,input.reason,now);
+      this.db.exec('COMMIT');
+    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+  }
   private assertNoOtherPendingCopy(orderId: string, group: ExclusiveCopies) {
     if (this.db.prepare(`SELECT 1 FROM jobs WHERE
       (order_id=? OR order_id GLOB ?) AND order_id<>? AND audience='customer'
@@ -106,6 +168,8 @@ export class PrintJournal {
           || old.action !== input.action || old.reason !== input.reason) throw new Error('La recuperación pendiente pertenece a otra revisión.');
         this.db.exec('COMMIT'); return;
       }
+      if (this.db.prepare('SELECT 1 FROM usb_reroute_audit WHERE request_id=?').get(input.requestId))
+        throw new Error('La recuperación pendiente pertenece a otra revisión.');
       const row = this.db.prepare('SELECT * FROM jobs WHERE owner=? AND order_id=? AND audience=?').get(input.owner,input.orderId,input.audience) as Row | undefined;
       if (!row) throw new Error('No existe esta copia en el registro local.');
       const uncertain = row.state === 'uncertain' || (row.state === 'submitting' && row.lease < this.clock());

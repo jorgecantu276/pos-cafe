@@ -20,15 +20,19 @@ assert.equal(api.href, 'http://127.0.0.1:58000/');
 const { SMOOTHIES_ANON_KEY: anon, SMOOTHIES_SERVICE_KEY: service, SMOOTHIES_PRINT_DIR: journal } = process.env;
 assert.ok(anon && anon !== service, 'Configura la clave pública local de Supabase.');
 const printDirectory = journal ? path.resolve(journal) : '';
-const receiptSettings = !building && portable && process.env.SMOOTHIES_DATA_HOME
-  ? path.join(process.env.SMOOTHIES_DATA_HOME, 'impresora-bluetooth.txt') : '';
-const receiptPort = receiptSettings
-  ? (await readFile(receiptSettings, 'utf8')
-    .catch(error => { if (error.code === 'ENOENT') return ''; throw error; })).trim().toUpperCase()
-  : '';
+const printHome = !building && portable ? process.env.SMOOTHIES_DATA_HOME : undefined;
+const readReceiptSettings = filename => readFile(filename, 'utf8')
+  .catch(error => { if (error.code !== 'ENOENT') throw error; });
+const usbSettings = printHome ? path.join(printHome, 'impresora-usb.json') : '';
+const rawReceiptUsb = usbSettings ? await readReceiptSettings(usbSettings) : undefined;
+const receiptUsb = rawReceiptUsb !== undefined && (rawReceiptUsb.length > 4096 || rawReceiptUsb.includes('\0')) ? '' : rawReceiptUsb;
+const bluetoothSettings = printHome ? path.join(printHome, 'impresora-bluetooth.txt') : '';
+const receiptPort = bluetoothSettings && receiptUsb === undefined
+  ? (await readReceiptSettings(bluetoothSettings) ?? '').trim().toUpperCase() : '';
 assert.ok(!receiptPort || (process.platform === 'win32' && /^COM[1-9]\d{0,2}$/.test(receiptPort)),
   'Configura el puerto Bluetooth saliente (por ejemplo, COM4) en impresora-bluetooth.txt.');
-const receiptEnabledAt = receiptPort ? (await stat(receiptSettings)).mtime.toISOString() : '';
+const receiptSettings = receiptUsb !== undefined ? usbSettings : receiptPort ? bluetoothSettings : '';
+const receiptEnabledAt = receiptSettings ? (await stat(receiptSettings)).mtime.toISOString() : '';
 const composeFile = process.env.SMOOTHIES_COMPOSE_FILE;
 const backupDirectory = process.env.SMOOTHIES_BACKUP_DIR;
 const backupKey = process.env.SMOOTHIES_BACKUP_KEY_FILE;
@@ -94,7 +98,7 @@ if (!building) {
   releaseId = hash(JSON.stringify([root, buildId]));
   configId = hash(JSON.stringify([api.origin, anon, service, printDirectory, backupDirectory, backupKey,
     ...(lan ? [[lan.origin, lan.fingerprint, ...(lan.localHostname ? [lan.localHostname] : [])]] : []), ...(backupExportDirectory ? [backupExportDirectory] : []),
-    ...(receiptPort ? [[receiptPort, receiptEnabledAt]] : [])]));
+    ...(receiptSettings ? [[receiptUsb ?? receiptPort, receiptEnabledAt]] : [])]));
   instanceToken = randomUUID();
   if (!await backendReady()) {
     assert.ok(composeFile, 'Inicia la base local o configura SMOOTHIES_COMPOSE_FILE antes de abrir caja.');
@@ -108,7 +112,8 @@ const env = {
   SMOOTHIES_RUNTIME_ANON_KEY: portable ? anon : '',
   SUPABASE_SERVICE_ROLE_KEY: building ? '' : service,
   POS_CLIP_ENABLED: '0', POS_CLIP_TOKEN: '',
-  POS_PRINT_MODE: receiptPort ? 'windows' : 'mock', POS_PRINT_DATA_DIR: printDirectory,
+  POS_PRINT_MODE: receiptSettings ? 'windows' : 'mock', POS_PRINT_DATA_DIR: printDirectory,
+  POS_PRINT_SMOOTHIES_USB: receiptUsb,
   POS_PRINT_SMOOTHIES_RECEIPT_PORT: receiptPort,
   POS_PRINT_SMOOTHIES_ENABLED_AT: receiptEnabledAt,
   POS_BACKUP_DIR: !building ? backupDirectory || '' : '',

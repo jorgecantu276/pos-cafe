@@ -80,8 +80,8 @@ export async function handleShiftPrintRequest(request: Request, client: Supabase
   profileId = posProfile.id) {
   requireLocalPrintRequest(request);
   if (profileId !== 'smoothies' || request.method !== 'POST') throw new AccessError('Impresión de corte no disponible.', 404);
-  if (config.mode === 'windows' && !config.smoothiesReceiptPort)
-    throw new AccessError('Configura la impresora Bluetooth en la PC de caja.', 503);
+  if (config.mode === 'windows' && !config.smoothiesReceiptPort && !config.smoothiesUsb)
+    throw new AccessError('Configura la impresora de tickets en la PC de caja.', 503);
 
   const signal = AbortSignal.any([request.signal, AbortSignal.timeout(12_000)]);
   const { data: { user }, error } = await withDeadline(() => client.auth.getUser(), { signal });

@@ -6,30 +6,60 @@ import machine from '../config/cafe-printers.json';
 import type { PrintAdapter, PreparedPrint } from './print-journal-server';
 import { printDocumentProfile, smoothiesItemColumns, smoothiesReceiptColumns, type PrintQueues, type SalePrintDocument, type SalePrintJob } from './sale-printing';
 
+interface SmoothiesUsbReceipt {
+  queue: string;
+  port: string;
+  driver: string;
+  deviceInstanceId: string;
+}
+
 export interface PrintConfig {
   mode: 'mock' | 'windows'; directory: string;
   queues: PrintQueues;
   baristaStock: { widthMm: number; heightMm: number } | null;
   mockFaults?: string;
   smoothiesReceiptPort?: string;
+  smoothiesUsb?: SmoothiesUsbReceipt;
   smoothiesEnabledAt?: number;
 }
+
+function usbReceiptConfig(raw: string): SmoothiesUsbReceipt {
+  const error = 'Revisa el archivo impresora-usb.json y la cola USB de Smoothies.';
+  let usb: Partial<SmoothiesUsbReceipt>;
+  try { usb = JSON.parse(raw.replace(/^\uFEFF/, '')); }
+  catch { throw new Error(error); }
+  const exactName = (value: unknown): value is string => typeof value === 'string'
+    && value.trim() === value && /^[^\x00-\x1f\x7f]{1,200}$/.test(value);
+  if (!usb || Object.keys(usb).sort().join(',') !== 'deviceInstanceId,driver,port,queue'
+    || !exactName(usb.queue) || /[\\/,]/.test(usb.queue) || !exactName(usb.driver)
+    || typeof usb.port !== 'string' || !/^USB\d{3}$/.test(usb.port)
+    || typeof usb.deviceInstanceId !== 'string' || !/^USBPRINT\\[a-z0-9&._-]+\\[a-z0-9&._-]+$/i.test(usb.deviceInstanceId)
+    || usb.deviceInstanceId.length >= 200) throw new Error(error);
+  return { queue: usb.queue, driver: usb.driver, port: usb.port, deviceInstanceId: usb.deviceInstanceId };
+}
+
 export function printConfig(env: Record<string, string | undefined> = process.env): PrintConfig {
   if (!['mock', 'windows'].includes(env.POS_PRINT_MODE ?? '')) throw new Error('La impresión local no está configurada.');
   if (!env.POS_PRINT_DATA_DIR || !path.isAbsolute(env.POS_PRINT_DATA_DIR)) throw new Error('Configura una carpeta absoluta y permanente para el registro de impresión.');
   if (/^(?:\\\\|\/\/)/.test(env.POS_PRINT_DATA_DIR)) throw new Error('El registro de impresión requiere un disco local; no uses una carpeta de red.');
   const smoothiesReceiptPort = env.POS_PRINT_SMOOTHIES_RECEIPT_PORT || undefined;
-  const smoothiesEnabledAt = smoothiesReceiptPort ? Date.parse(env.POS_PRINT_SMOOTHIES_ENABLED_AT ?? '') : undefined;
+  const smoothiesUsb = env.POS_PRINT_SMOOTHIES_USB === undefined ? undefined : usbReceiptConfig(env.POS_PRINT_SMOOTHIES_USB);
+  const smoothiesEnabledAt = smoothiesReceiptPort || smoothiesUsb ? Date.parse(env.POS_PRINT_SMOOTHIES_ENABLED_AT ?? '') : undefined;
+  if (smoothiesUsb && (env.NEXT_PUBLIC_POS_PROFILE !== 'smoothies' || env.POS_PRINT_MODE !== 'windows'
+    || smoothiesReceiptPort || !Number.isFinite(smoothiesEnabledAt))) {
+    throw new Error('Configura solamente la impresora USB de Smoothies para esta caja.');
+  }
   if (smoothiesReceiptPort && (env.NEXT_PUBLIC_POS_PROFILE !== 'smoothies' || env.POS_PRINT_MODE !== 'windows'
     || !/^COM[1-9]\d{0,2}$/.test(smoothiesReceiptPort) || !Number.isFinite(smoothiesEnabledAt))) {
     throw new Error('Configura el puerto Bluetooth saliente de Smoothies.');
   }
-  const queues = { customer: smoothiesReceiptPort || env.POS_PRINT_CUSTOMER_QUEUE || machine.customer.queue, barista: env.POS_PRINT_BARISTA_QUEUE || machine.barista.queue };
+  const queues = { customer: smoothiesUsb?.queue || smoothiesReceiptPort || env.POS_PRINT_CUSTOMER_QUEUE || machine.customer.queue,
+    barista: env.POS_PRINT_BARISTA_QUEUE || machine.barista.queue };
   if (queues.customer.toLowerCase() === queues.barista.toLowerCase()) throw new Error('Configura una impresora distinta para tickets y etiquetas.');
   const widthMm = Number(env.POS_PRINT_BARISTA_WIDTH_MM || machine.barista.selectedWidthMm), heightMm = Number(env.POS_PRINT_BARISTA_HEIGHT_MM || machine.barista.selectedHeightMm);
   return { mode: env.POS_PRINT_MODE as PrintConfig['mode'], directory: env.POS_PRINT_DATA_DIR, queues,
     baristaStock: env.POS_PRINT_BARISTA_STOCK_CONFIRMED === '1' && widthMm >= 25 && widthMm <= 150 && heightMm >= 20 && heightMm <= 300 ? { widthMm, heightMm } : null,
-    mockFaults: env.POS_PRINT_MOCK_FAULTS, smoothiesReceiptPort, smoothiesEnabledAt };
+    mockFaults: env.POS_PRINT_MOCK_FAULTS, smoothiesReceiptPort, smoothiesUsb, smoothiesEnabledAt };
 }
 
 export function printerAdapter(config: PrintConfig): PrintAdapter {
@@ -49,10 +79,11 @@ export function printerAdapter(config: PrintConfig): PrintAdapter {
       }, dispose() {} };
     }
     if (process.platform !== 'win32') throw new Error('La impresión física requiere Windows en la PC de caja.');
-    if (config.smoothiesReceiptPort) {
-      if (job.audience !== 'customer' || job.queue !== config.smoothiesReceiptPort
+    const receiptQueue = config.smoothiesUsb?.queue || config.smoothiesReceiptPort;
+    if (receiptQueue) {
+      if (job.audience !== 'customer' || job.queue !== receiptQueue
         || (document.issuerComplete !== true && document.nonFiscal !== true && !document.testOnly)) {
-        throw new Error('La copia no corresponde a la impresora Bluetooth de Smoothies.');
+        throw new Error('La copia no corresponde a la impresora de tickets de Smoothies.');
       }
       return windowsPrepare(job, document, config);
     }
@@ -118,11 +149,19 @@ function lummaFreshBluetoothBytes(document: SalePrintDocument) {
 async function windowsPrepare(job: SalePrintJob, document: SalePrintDocument, config: PrintConfig): Promise<PreparedPrint> {
   // Run the helper under the signed-in cashier's Windows account.
   const executable = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32/WindowsPowerShell/v1.0/powershell.exe');
-  const helper = config.smoothiesReceiptPort ? 'scripts/smoothies/Print-BluetoothReceipt.ps1' : 'scripts/printing/windows-print.ps1';
-  const input = config.smoothiesReceiptPort
-    ? { port: config.smoothiesReceiptPort, bytes: bluetoothReceiptBytes(document).toString('base64') }
-    : windowsPrintInput(job, document, config);
-  const child = spawn(executable, ['-NoLogo', '-NoProfile', '-NonInteractive', '-File', path.join(process.cwd(), helper)],
+  let helper = 'scripts/printing/windows-print.ps1';
+  let input: object;
+  if (config.smoothiesUsb) {
+    helper = 'scripts/smoothies/Print-UsbReceipt.ps1';
+    input = { ...config.smoothiesUsb, title: `Lumma Fresh #${job.ticket}`, bytes: bluetoothReceiptBytes(document).toString('base64') };
+  } else if (config.smoothiesReceiptPort) {
+    helper = 'scripts/smoothies/Print-BluetoothReceipt.ps1';
+    input = { port: config.smoothiesReceiptPort, bytes: bluetoothReceiptBytes(document).toString('base64') };
+  } else {
+    input = windowsPrintInput(job, document, config);
+  }
+  const policy = config.smoothiesUsb ? ['-ExecutionPolicy', 'RemoteSigned'] : [];
+  const child = spawn(executable, ['-NoLogo', '-NoProfile', '-NonInteractive', ...policy, '-File', path.join(process.cwd(), helper)],
     { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
   let readyResolve!: () => void, readyReject!: (error: Error) => void;
   let doneResolve!: () => void, doneReject!: (error: Error) => void;
@@ -145,7 +184,8 @@ async function windowsPrepare(job: SalePrintJob, document: SalePrintDocument, co
         : 'No se pudo enviar la copia. Revisa la conexión y la configuración de la impresora.')); doneReject(new Error('Print helper failed')); }
     } catch { fail(); }
   });
-  child.on('exit', () => { clearTimeout(timer); if (!finished) fail(); });
+  // A final spool acknowledgment may still be in stdout when the process exits.
+  child.on('close', () => { clearTimeout(timer); if (!finished) fail(); });
   child.stdin.write(JSON.stringify(input) + '\n');
   try { await ready; }
   catch (error) { clearTimeout(timer); child.kill(); lines.close(); throw error; }

@@ -107,9 +107,9 @@ export async function handleReceiptCopyRequest(request: Request, client: Supabas
   config: PrintConfig, options: ReceiptReadOptions = {}) {
   requireLocalPrintRequest(request);
   if ((options.profile ?? posProfile).id !== 'smoothies')
-    throw new AccessError('La cola de reimpresión Bluetooth es para Lumma Fresh.', 404);
-  if (config.mode === 'windows' && !config.smoothiesReceiptPort)
-    throw new AccessError('La impresora Bluetooth de la caja no está configurada.', 503);
+    throw new AccessError('La cola de reimpresión es para Lumma Fresh.', 404);
+  if (config.mode === 'windows' && !config.smoothiesReceiptPort && !config.smoothiesUsb)
+    throw new AccessError('La impresora de tickets de la caja no está configurada.', 503);
   const raw = await request.text();
   let input: Record<string, unknown>;
   try { input = JSON.parse(raw); }

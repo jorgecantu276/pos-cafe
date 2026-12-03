@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomBytes, createHash } from 'node:crypto';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { once } from 'node:events';
 import { request } from 'node:https';
@@ -78,6 +78,24 @@ assert.ok(publisher.startsWith(path.join(bundledScripts, 'node_modules', '@homeb
   'Name publication must resolve from the extracted standalone package, not the source checkout.');
 assert.equal(typeof bundledRequire('@homebridge/ciao').getResponder, 'function');
 console.log('PASS: exact ZIP bundles its independent mDNS publisher and dependencies.');
+const missingUsbPrinter = {
+  queue: `Synthetic missing receipt queue ${randomBytes(8).toString('hex')}`,
+  port: 'USB998', driver: 'Synthetic USB receipt driver',
+  deviceInstanceId: 'USBPRINT\\SYNTHETIC_RECEIPT\\NONEXISTENT',
+  title: 'Disposable USB readiness refusal',
+  bytes: Buffer.from([0x1b, 0x40, 0x0a]).toString('base64'),
+};
+for (const target of [missingUsbPrinter, { ...missingUsbPrinter, port: 'COM4' }]) {
+  const result = spawnSync(powershell,
+    ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned',
+      '-File', path.join(bundledScripts, 'Print-UsbReceipt.ps1')],
+    { windowsHide: true, encoding: 'utf8', timeout: 25_000, input: JSON.stringify(target) + '\n' });
+  assert.ifError(result.error);
+  assert.equal(result.status, 1, 'Unverified wired printer or invalid port must fail during prepare.');
+  assert.deepEqual(result.stdout.trim().split(/\r?\n/).map(line => JSON.parse(line)), [{ state: 'error' }],
+    'The extracted helper must refuse before ready without receiving any dispatch permission.');
+}
+console.log('PASS: exact ZIP USB helper rejects an absent synthetic USB printer and a serial port before ready.');
 const install = () => execFileSync(powershell, [...ps, path.join(packageRoot, 'app/scripts/smoothies/Install-Smoothies.ps1'),
   '-DataDirectory', fixture, '-NoShortcuts', '-Offline'], { env, windowsHide: true, stdio: 'inherit' });
 const base = 'http://127.0.0.1:3180';
@@ -228,6 +246,7 @@ try {
     sourceCommit: release.sourceCommit, familyRelease: release.familyRelease, packageId: release.id,
     next: next.version, node: process.versions.node, zipSha256: createHash('sha256').update(await readFile(zipFile)).digest('hex'), filesSha256,
     checks: ['zip-build-equality', 'complete-file-index', 'exact-zip-install', 'bundled-local-name-publisher',
+      'wired-usb-helper-refuses-unknown',
       ...(lan ? ['named-https-with-ip-fallback'] : []), 'private-config', 'launch-reuse', 'browser-offline', 'json-import',
       'opening-counts', 'photos', 'private-recipes', 'extra-scope', 'weekly-special', 'cash-sale',
       'peso-change-before-payment', 'login-profile-retry', 'saved-sale-detail', 'stored-nonfiscal-reprint', 'saved-cut-pc-print',

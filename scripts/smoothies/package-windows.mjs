@@ -79,7 +79,8 @@ try {
     rmSync(path.join(runtimePath, 'public', cafeAsset), { recursive: true, force: true });
   }
   copy(source, runtimePath, ['supabase/migrations', 'supabase/smoothies', 'supabase/schema.snapshot.json',
-    'scripts/printing/windows-print.ps1', 'scripts/printing/DesktopPrinter.cs', 'scripts/smoothies/Print-BluetoothReceipt.ps1', 'scripts/staging/safety.mjs',
+    'scripts/printing/windows-print.ps1', 'scripts/printing/DesktopPrinter.cs', 'scripts/smoothies/Print-BluetoothReceipt.ps1',
+    'scripts/smoothies/Print-UsbReceipt.ps1', 'scripts/staging/safety.mjs',
     'scripts/backups/restore-business.mjs', 'scripts/customer/lan.mjs', 'lib/business-backup-format.mjs', 'lib/smoothies-backup-assets.mjs', 'lib/business-backup-export.mjs',
     'config/smoothies-site.example.json', 'config/smoothies-reporting.example.json',
     ...['Install-Smoothies.ps1','Launch-Smoothies.ps1','install-local.mjs','prepare-local.mjs',

@@ -67,4 +67,26 @@ La integración pertenece al candidato revisado. La aceptación en la PC y el iP
 
 Empareja la impresora en Windows y confirma con una prueba en papel cuál es su puerto COM saliente. En la carpeta privada de datos de POS Smoothies crea `impresora-bluetooth.txt` con el puerto en una línea, por ejemplo `COM4`. Cierra y vuelve a abrir el POS para aplicar el ajuste.
 
+## Ticket USB de 58 mm
+
+Conecta la impresora con un cable USB de datos. Verifica la impresora presente,
+su identificador completo `USBPRINT` y el puerto de su cola local de Windows.
+La cola debe usar un solo puerto USB y aceptar datos RAW. En la carpeta privada
+de datos de POS Smoothies crea `impresora-usb.json` con los cuatro valores
+verificados en esa PC. Este ejemplo muestra el formato y nombres ficticios.
+
+```json
+{
+  "queue": "Tickets del local",
+  "port": "USB001",
+  "driver": "Generic / Text Only",
+  "deviceInstanceId": "USBPRINT\\MODELO1234\\IDENTIFICADOR"
+}
+```
+
+Cierra y vuelve a abrir el POS para aplicar el ajuste. Con ese archivo se usa
+solo la cola USB. Comprueba en papel un ticket y un corte desde el POS antes de
+aceptar la instalación. Si cambia el puerto o el dispositivo, verifica la
+identidad antes de volver a configurar o recuperar copias pendientes.
+
 Desde Safari, cobra una venta de prueba y comprueba el folio en papel. **Impresión → Ticket del cliente** muestra el estado del envío. Si el estado indica que la salida está por comprobar, revisa el papel antes de solicitar otra copia.
