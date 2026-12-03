@@ -84,7 +84,13 @@
 .smoothie-counter .workspace-product-grid .workspace-product:active:not(:disabled){border-color:#bb6d8e;background:#fae8ef}
 .smoothie-counter button.workspace-pay,.smoothie-checkout button.workspace-primary{background:#812d50;border-color:#812d50;color:#fff}
 .smoothie-counter button.workspace-pay:active:not(:disabled),.smoothie-checkout button.workspace-primary:active:not(:disabled){background:#60253f}
-.smoothie-checkout .workspace-payment-methods{grid-template-columns:repeat(2,minmax(0,1fr))}
+.workspace-checkout.smoothie-checkout .workspace-payment-methods{grid-template-columns:repeat(4,minmax(0,1fr))}
+.smoothie-checkout>footer .workspace-change{min-width:0}
+@media(max-width:440px){
+  .workspace-checkout.smoothie-checkout .workspace-payment-methods{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .smoothie-checkout>footer{display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
+  .smoothie-checkout>footer .workspace-change{width:100%;max-width:none;margin:0;padding:8px 12px}
+}
 .smoothie-preview-art{display:grid;place-items:center;flex:0 0 88px;height:100px;border-radius:18px;background:#fff9f4}
 .smoothie-preview-art>.smoothie-cup{transform:scale(1.25)}
 .smoothie-preview-copy{flex:1 1 180px;min-width:0}

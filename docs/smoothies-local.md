@@ -7,7 +7,7 @@ El POS, las ventas, el recetario y las fotos del catálogo quedan en la PC de ca
 ## Preparar la caja local
 
 1. En una PC Windows x64 instala [Docker Desktop](https://docs.docker.com/desktop/setup/install/windows-install/) con el motor Linux de WSL 2. Abre Docker Desktop una vez con la cuenta de Windows de caja y completa su inicio. Ten internet para este paso y para la primera descarga de las imágenes.
-2. Descomprime el paquete y abre **Instalar POS Smoothies.cmd**. Cuando te lo pida, crea una contraseña para el usuario `admin` de al menos 12 caracteres. Conserva esa contraseña.
+2. Descomprime el paquete y abre **Instalar POS Smoothies.cmd**. Cuando te lo pida, crea una contraseña para el usuario `admin` de al menos 6 caracteres. Conserva esa contraseña.
 3. Abre **POS Smoothies** desde el escritorio. El acceso directo inicia Docker, reanuda la base local y abre el navegador. La versión instalada incluye su propio Node y la aplicación compilada. El instalador genera la configuración de Supabase, las claves y las rutas de respaldo.
 
 ## Abrir la caja a diario
@@ -36,13 +36,17 @@ Los registros de soporte estan en `%LOCALAPPDATA%\POS Smoothies\diagnostico\actu
 
 En **Catálogo → Importar formulario de smoothies**, abre `menu-smoothies.json`, el archivo que se obtiene en **Revisar → Compartir mis datos**. Revisa los productos, sus extras y el tipo de cada extra. Confirma con el formulario completo. Las presentaciones y los extras importados conservan sus identificadores al corregir el formulario. Si dejas de incluir un producto o extra que habías importado, queda inactivo. Reenviar el mismo contenido ya aplicado no lo vuelve a cargar ni restaura una versión anterior.
 
+## Cobrar en pesos y dólares
+
+En **Cobrar**, elige **MXN**, **USD** o **MXN + USD**. La diferencia y el cambio aparecen en MXN. El administrador puede guardar el tipo de cambio desde **Administración → Caja**, incluso con el turno abierto. Los cobros nuevos usan el valor guardado y cada ticket conserva su propio tipo de cambio. El arqueo usa una tasa estable en el turno para contar el efectivo.
+
 En **Catálogo → Conteo de apertura**, pulsa **Contar** en cada insumo y registra la cantidad física antes de abrir. Usa `0` cuando hayas confirmado que no hay existencias. La cifra prevista sigue visible como referencia. Si corriges la unidad en el formulario, vuelve a contar ese insumo en la nueva unidad.
 
 En **Catálogo → Extras**, usa **Nuevo extra** o **Editar**, marca los productos en los que lo ofrecerás y guarda. Puedes asignar un extra a un producto inactivo antes de publicarlo. Cuando importas un formulario corregido, las asignaciones de los extras que trae se actualizan con esa versión.
 
 En **Catálogo → Especial de la semana**, elige un smoothie activo y guarda. La tarjeta aparece arriba del menú de caja y abre la preparación. Para rotar el especial, elige otro producto o selecciona **Sin especial**. El vaso toma un color según el nombre del smoothie y la preparación muestra los extras asignados a ese producto.
 
-Abre **Recetario** desde caja y guarda la primera prueba. **Hacer otra prueba** copia los ingredientes y la preparación anterior para que puedas ajustar cantidades. **Llevar al menú → Crear borrador** lleva el nombre y el precio a **Catálogo → Inactivos**. Desde allí puedes revisar la ficha, editarla y activarla. Las pruebas y notas quedan en el recetario.
+Abre **Recetario** para guardar ingredientes, cantidades, preparación y notas. **Hacer otra prueba** copia la versión anterior para ajustarla sin perder el historial.
 
 Si no se confirma un guardado, usa **Revisar prueba pendiente**, incluso después
 de cerrar y volver a abrir la página. Ese paso comprueba la misma prueba; no
@@ -58,3 +62,9 @@ Consulta la [configuración LAN y aceptación](smoothies-lan.md). El instalador 
 Con los dos equipos en la red del local, desconecta la salida del router a internet sin apagar su Wi‑Fi. **Desde el iPad**, selecciona una bebida y sus extras, cobra en efectivo y comprueba el cambio y el folio guardado en la PC. Desconecta/reconecta el iPad y reabre la sesión: debe permanecer una sola venta y conservarse el inventario y el recetario. Prueba también el arranque después de reiniciar Windows. El pago con tarjeta se registra después de aprobarlo en la terminal.
 
 La integración pertenece al candidato revisado. La aceptación en la PC y el iPad del negocio sigue pendiente; los ensayos sintéticos no la sustituyen.
+
+## Ticket Bluetooth de 58 mm
+
+Empareja la impresora en Windows y confirma con una prueba en papel cuál es su puerto COM saliente. En la carpeta privada de datos de POS Smoothies crea `impresora-bluetooth.txt` con el puerto en una línea, por ejemplo `COM4`. Cierra y vuelve a abrir el POS para aplicar el ajuste.
+
+Desde Safari, cobra una venta de prueba y comprueba el folio en papel. **Impresión → Ticket del cliente** muestra el estado del envío. Si el estado indica que la salida está por comprobar, revisa el papel antes de solicitar otra copia.

@@ -7,10 +7,12 @@ import path from 'node:path';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { JSDOM } from 'jsdom';
 import type { SavedOrder } from '../lib/checkout';
-import { saleDocuments } from '../lib/sale-printing';
-import { PrintJournal } from '../lib/print-journal-server';
-import { handleReceiptRequest, storedCustomerReceipt } from '../lib/receipt-reprint-server';
-import { renderReceiptReprint } from '../lib/receipt-reprint';
+import { canReprintCustomerReceipt, customerSaleDocument, printRequestTarget, saleDocuments, type SalePrintDocument } from '../lib/sale-printing';
+import { selectPosProfile } from '../lib/pos-profile';
+import { printStyles } from '../lib/printing';
+import { PrintJournal, receiptPrintGroup } from '../lib/print-journal-server';
+import { handleReceiptCopyRequest, handleReceiptRequest, storedCustomerReceipt } from '../lib/receipt-reprint-server';
+import { dispatchHistoricalReceipt, renderReceiptReprint } from '../lib/receipt-reprint';
 
 const issuer = { legalName: 'EMISOR FICTICIO', rfc: 'AAA010101AAA', taxRegime: '601 - General de Ley Personas Morales',
   establishmentAddress: 'Domicilio ficticio', postalCode: '87380', city: 'Matamoros' };
@@ -73,6 +75,50 @@ test('a missing local original rebuilds from immutable sale snapshot; legacy mis
   await assert.rejects(handleReceiptRequest(request(), f.client, { stored: () => undefined, issuer: () => undefined }), /datos fiscales/);
 });
 
+test('Lumma Fresh reprints use the frozen nonfiscal ticket in 58 mm and preserve MXN amounts', async () => {
+  const f = fixture(), profile = selectPosProfile('smoothies');
+  const original = customerSaleDocument({ ...order, tender_mxn: 0, tender_usd: 5 }, {}, profile);
+  const unchanged = JSON.stringify(original);
+  f.state.status = 'cancelled';
+  const result = await handleReceiptRequest(request(), f.client, {
+    profile, stored: () => original, issuer: () => assert.fail('The nonfiscal copy must not query an issuer'),
+  });
+  assert.equal(result.source, 'stored');
+  assert.equal(JSON.stringify(result.document), unchanged);
+  assert.equal(canReprintCustomerReceipt(result.document, 'smoothies'), true);
+  assert.equal(canReprintCustomerReceipt(result.document, 'cafe'), false);
+  assert.match(printStyles('receipt-58mm'), /width: 58mm/);
+  const dom = new JSDOM(renderReceiptReprint(result.document, result.status, result.source));
+  try {
+    const text = dom.window.document.body.textContent!;
+    assert.match(text, /REIMPRESIÓN[\s\S]*VENTA CANCELADA[\s\S]*Lumma Fresh/);
+    assert.match(text, /Recibido \$100\.00 MXN[\s\S]*Cambio\$20\.00 MXN/);
+    assert.match(text, /Prol\. 1 154, Aurora,/);
+    assert.doesNotMatch(text, /USD|RFC|Instagram|datos fiscales/);
+    assert.equal(dom.window.document.querySelector('script, img, svg'), null);
+    assert.equal(JSON.stringify(original), unchanged);
+  } finally { dom.window.close(); }
+});
+
+test('Smoothies retains older nonfiscal copies and rebuilds missing copies without fiscal data', async () => {
+  const f = fixture(), profile = selectPosProfile('smoothies');
+  const older = { title: 'Ticket #1234 CLIENTE', sections: [['POS SMOOTHIES', 'Recibido USD: $5.00']], nonFiscal: true };
+  const issuerUnavailable = () => assert.fail('No fiscal lookup for Smoothies');
+  const stored = await handleReceiptRequest(request(), f.client, { profile, issuer: issuerUnavailable, stored: () => older });
+  assert.equal(stored.source, 'stored');
+  assert.deepEqual(stored.document, older);
+  const options = { profile, issuer: issuerUnavailable, stored: () => ({ ...older, testOnly: true }) };
+  const rebuilt = await handleReceiptRequest(request(), f.client, options);
+  assert.equal(rebuilt.source, 'snapshot');
+  assert.deepEqual(rebuilt.document, customerSaleDocument(order, {}, profile));
+  assert.doesNotMatch(renderReceiptReprint(rebuilt.document, rebuilt.status, rebuilt.source), /datos fiscales/);
+  f.state.snapshot = null;
+  const legacy = await handleReceiptRequest(request(), f.client, options);
+  assert.equal(legacy.source, 'legacy');
+  assert.match(legacy.document.sections.flat().join('\n'), /Recibido no registrado\nCambio: no registrado/);
+});
+
+
 test('reprints enforce caller, active role, own-sale boundary, valid selector and pending-sale rejection', async () => {
   const f = fixture(), options = { stored: () => saleDocuments(order, { issuer }).customer };
   f.state.auth = false; await assert.rejects(handleReceiptRequest(request(), f.client, options), /Inicia sesión/);
@@ -101,5 +147,115 @@ test('saved receipt lookup is owner-scoped, read-only and preserves the print jo
   } finally {
     for (const [i, key] of keys.entries()) { if (previous[i] === undefined) delete process.env[key]; else process.env[key] = previous[i]; }
     rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('a Smoothies receipt copy uses the PC printer journal and retries only its own identity', async () => {
+  const directory = mkdtempSync(path.join(tmpdir(), 'pos-reprint-'));
+  const f = fixture(), profile = selectPosProfile('smoothies');
+  const original = customerSaleDocument({ ...order, tender_mxn: 0, tender_usd: 5 }, {}, profile);
+  const unchanged = structuredClone(original);
+  const submitted: SalePrintDocument[] = [];
+  let printerOffline = false;
+  let loseAcknowledgment = false;
+  const journal = new PrintJournal(path.join(directory, 'mock-jobs.sqlite'), { async prepare(_job, document) {
+    if (printerOffline) throw new Error('Impresora desconectada');
+    return { async submit() {
+      submitted.push(document);
+      if (loseAcknowledgment) throw new Error('Lost acknowledgment');
+    }, dispose() {} };
+  } });
+  const config = { mode: 'mock' as const, directory, queues: { customer: 'COM4', barista: 'BT' }, baristaStock: null };
+  const options = { profile, stored: () => original };
+  const send = (input: Record<string, unknown>, origin = 'http://127.0.0.1:3000') => handleReceiptCopyRequest(new Request(
+    'http://127.0.0.1:3000/api/receipts', {
+      method: 'POST', headers: { 'X-Pos-Print': '1', 'Content-Type': 'application/json', Origin: origin },
+      body: JSON.stringify({ orderId: order.id, ...input }),
+    }), f.client, journal, config, options);
+  try {
+    journal.ensure('cashier', order, config.queues, {}, 'customer');
+    const copyId = randomUUID();
+    await assert.rejects(send({ copyId }, 'https://example.test'), /dirección configurada/);
+    await assert.rejects(send({ copyId }), /impresión pendiente/);
+    await journal.dispatch('cashier', order.id);
+    submitted.length = 0;
+    const sent = await send({ copyId });
+    assert.equal(sent.jobs[0].state, 'submitted');
+    assert.equal(sent.jobs[0].queue, 'COM4');
+    assert.deepEqual(printRequestTarget(sent.jobs[0].orderId), { url: '/api/receipts', body: { orderId: order.id, copyId } });
+    assert.equal((await send({ copyId, audience: 'customer' })).jobs[0].attempts, 1);
+    assert.equal(submitted.length, 1);
+    assert.match(submitted[0].sections.flat().join('\n'), /REIMPRESIÓN[\s\S]*Recibido \$100\.00 MXN/);
+    assert.deepEqual(original, unchanged);
+    assert.equal(journal.get('cashier', order.id)[0].state, 'submitted');
+    const blockedCopyId = randomUUID();
+    printerOffline = true;
+    const blocked = await send({ copyId: blockedCopyId });
+    assert.equal(blocked.jobs[0].state, 'blocked');
+    printerOffline = false;
+    f.state.status = 'cancelled';
+    const retired = await send({ copyId: blockedCopyId });
+    assert.equal(retired.jobs[0].state, 'cancelled');
+    assert.equal(retired.jobs[0].attempts, blocked.jobs[0].attempts);
+    assert.equal((await send({ copyId })).jobs[0].state, 'submitted');
+    assert.equal(submitted.length, 1);
+    loseAcknowledgment = true;
+    const uncertainCopyId = randomUUID();
+    assert.equal((await send({ copyId: uncertainCopyId })).jobs[0].state, 'uncertain');
+    await assert.rejects(send({ copyId: randomUUID() }), /impresión pendiente/);
+    assert.throws(() => journal.authorizeRecovery({ requestId: randomUUID(), actor: 'manager', owner: 'cashier',
+      orderId: order.id, audience: 'customer', action: 'replace_missing', reason: 'El ticket original no salió.' },
+    receiptPrintGroup(order.id)), /impresión pendiente/);
+    assert.match(submitted[1].sections[0].join('\n'), /VENTA CANCELADA/);
+    assert.equal((await send({ copyId: uncertainCopyId })).jobs[0].state, 'uncertain');
+    assert.equal(submitted.length, 2);
+    const review = { copyId: uncertainCopyId, requestId: randomUUID(), action: 'confirm_printed', audience: 'customer',
+      reason: 'La copia salió en papel.', confirmed: true };
+    await assert.rejects(send(review), /responsable/);
+    f.state.role = 'admin';
+    assert.equal((await send(review)).jobs[0].state, 'submitted');
+    assert.equal(submitted.length, 2);
+  } finally { journal.close(); rmSync(directory, { recursive: true, force: true }); }
+});
+
+test('the iPad reuses the same explicit copy after losing a response even when the latest folio changes', async () => {
+  const dom = new JSDOM('', { url: 'https://192.168.0.4:3443/' });
+  const globals = ['window', 'navigator', 'fetch'] as const;
+  const originals = globals.map(name => Object.getOwnPropertyDescriptor(globalThis, name));
+  const requests: { orderId: string; copyId: string }[] = [];
+  let latest = order.id;
+  let originalReadCount = 0;
+  const fetchFixture = async (_url: string, options?: RequestInit) => {
+    if (options?.method !== 'POST') {
+      originalReadCount++;
+      return Response.json({ orderId: latest });
+    }
+    const body = JSON.parse(String(options.body));
+    requests.push(body);
+    if (requests.length === 1) throw new Error('Respuesta perdida');
+    return Response.json({ mode: 'mock', jobs: [{ orderId: `receipt-copy:${body.orderId}:${body.copyId}`, state: 'submitted' }] });
+  };
+  const lockFixture = { locks: { async request(_key: string, _options: unknown, run: (lock: object) => Promise<unknown>) {
+    return run({});
+  } } };
+  [dom.window, lockFixture, fetchFixture].forEach((value, index) =>
+    Object.defineProperty(globalThis, globals[index], { value, configurable: true, writable: true }));
+  try {
+    await assert.rejects(dispatchHistoricalReceipt(), /Respuesta perdida/);
+    latest = randomUUID();
+    assert.equal(await dispatchHistoricalReceipt(), 'Copia registrada en impresión de prueba.');
+    assert.deepEqual(requests[1], requests[0]);
+    assert.equal(originalReadCount, 1);
+    await dispatchHistoricalReceipt();
+    assert.equal(originalReadCount, 2);
+    assert.equal(requests[2].orderId, latest);
+    assert.notEqual(requests[2].copyId, requests[0].copyId);
+  } finally {
+    globals.forEach((name, index) => {
+      const original = originals[index];
+      if (original) Object.defineProperty(globalThis, name, original);
+      else Reflect.deleteProperty(globalThis, name);
+    });
+    dom.window.close();
   }
 });

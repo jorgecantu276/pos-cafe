@@ -121,12 +121,11 @@ async function withRecipe(options: { product?: Product; publishProduct?: Product
   }
 }
 
-test('recipe deep link selects the right private recipe and exact inactive product', async () => {
+test('recipe deep link selects the right private recipe without linking to the catalog', async () => {
   await withRecipe({ product: { id: productId, name: 'Mango del menú', is_active: false } }, async ({ document, calls }) => {
     assert.equal(document.querySelector('.recipe-book-detail h2')?.textContent, 'Mango con coco');
-    assert.equal(document.querySelector('.recipe-stage')?.textContent, 'Fuera de venta');
-    assert.equal(document.querySelector('.recipe-next-step a')?.getAttribute('href'), `/admin/productos?producto=${productId}`);
-    assert.equal(document.querySelector('.recipe-steps [aria-current] strong')?.textContent, 'Prepara el menú');
+    assert.equal(document.querySelector('.recipe-steps'), null);
+    assert.equal(document.querySelector('a[href^="/admin/productos"]'), null);
     assert.deepEqual(calls.map(call => call.name), ['pos_smoothies_recipes', 'pos_smoothies_recipe_trials']);
   });
 });
@@ -135,8 +134,7 @@ test('another private trial retains the linked active product and leaves selling
   await withRecipe({ product: { id: productId, name: 'Mango del menú', is_active: true } }, async ({ document, click, submit, calls }) => {
     await click('Hacer otra prueba');
     await submit();
-    assert.equal(document.querySelector('.recipe-stage')?.textContent, 'Disponible en caja');
-    assert.match(document.querySelector('.recipe-next-step')!.textContent!, /Las nuevas pruebas no cambian el producto/);
+    assert.match(document.body.textContent!, /Prueba guardada/);
     assert.equal(calls.filter(call => call.name === 'pos_save_smoothies_recipe_trial').length, 1);
     assert.equal(calls.filter(call => call.name === 'pos_publish_smoothies_recipe').length, 0);
   });
@@ -160,22 +158,15 @@ test('confirmed recipe recovery retires its dirty navigation guard and keeps the
   });
 });
 
-for (const activeReplay of [false, true]) test(`recipe handoff reads actual product state after ${activeReplay ? 'an active replay' : 'creating a draft'}`, async () => {
-  await withRecipe({ publishProduct: { id: productId, name: 'Mango del menú', is_active: activeReplay }, failProductRead: activeReplay }, async ({ document, click, fill, submit, calls }) => {
-    await click('Llevar al menú');
-    await fill('.recipe-publication input:not([inputmode])', 'Mango del menú');
-    await fill('.recipe-publication input[inputmode="decimal"]', '90');
-    await submit();
-    if (activeReplay) { assert.match(document.querySelector('[role="alert"]')!.textContent!, /Sin respuesta/); await submit(); }
-    assert.equal(document.querySelector('.recipe-stage')?.textContent, activeReplay ? 'Disponible en caja' : 'Fuera de venta');
-    assert.equal(document.querySelector('.recipe-next-step a')?.getAttribute('href'), `/admin/productos?producto=${productId}`);
-    const published = calls.filter(call => call.name === 'pos_publish_smoothies_recipe');
-    assert.equal(published.length, activeReplay ? 2 : 1);
-    if (activeReplay) assert.deepEqual(published[0], published[1], 'Retry must preserve the same recipe and trial.');
+test('the private recipe book exposes trials without catalog publication', async () => {
+  await withRecipe({}, async ({ document }) => {
+    assert.match(document.body.textContent!, /Hacer otra prueba/);
+    assert.doesNotMatch(document.body.textContent!, /Llevar al menú|Crear borrador|Vende en caja/);
+    assert.equal(document.querySelector('a[href^="/admin/productos"]'), null);
   });
 });
 
-for (const recipeLookupFails of [false, true]) test(`catalog finds the exact inactive product and requires activation${recipeLookupFails ? ' when private recipe links fail' : ''}`, async () => {
+test('catalog finds the exact inactive product and requires activation', async () => {
   const dom = new JSDOM('<div id="root"></div>', { url: `http://127.0.0.1:3181/admin/productos?producto=${productId}` });
   const prior = new Map<string, PropertyDescriptor | undefined>();
   for (const [key, value] of Object.entries({ window: dom.window, document: dom.window.document,
@@ -209,7 +200,6 @@ for (const recipeLookupFails of [false, true]) test(`catalog finds the exact ina
     '@/lib/supabase': { supabase: {
       auth: { getUser: async () => ({ data: { user: { id: 'demo-owner' } }, error: null }) },
       from: (table: string) => query(table === 'products' ? [structuredClone(product)] : []),
-      rpc: (name: string) => { assert.equal(name, 'pos_smoothies_recipes'); return query([{ id: recipeId, name: 'Mango con coco', product_id: productId }], recipeLookupFails ? { message: 'Sin respuesta' } : null); },
     } },
   }).default as ComponentType;
   const { createRoot } = await import('react-dom/client');
@@ -220,8 +210,7 @@ for (const recipeLookupFails of [false, true]) test(`catalog finds the exact ina
     assert.ok(focus, 'A recipe draft must be visible even while the catalog filter defaults to active.');
     assert.match(focus.textContent!, /Mango del menú[\s\S]*90\.00/);
     assert.equal(writes.length, 0, 'Opening the product must never activate it.');
-    if (recipeLookupFails) assert.match(dom.window.document.querySelector('[role="alert"]')!.textContent!, /enlaces a tus recetas/);
-    else assert.equal(focus.querySelector('a')?.getAttribute('href'), `/admin/recetario?receta=${recipeId}`);
+    assert.equal(focus.querySelector('a[href^="/admin/recetario"]'), null);
     const activate = [...focus.querySelectorAll('button')].find(button => button.textContent === 'Poner en venta')!;
     await act(async () => activate.click());
     assert.deepEqual(writes, [{ kind: 'product', action: 'reactivate', id: productId, revision: 7 }]);

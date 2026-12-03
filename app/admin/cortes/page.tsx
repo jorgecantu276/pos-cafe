@@ -1,10 +1,11 @@
 'use client';
 
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { supabase } from '@/lib/supabase';
+import { posProfile } from '@/lib/pos-profile';
 import { useResource } from '@/lib/use-resource';
 import LoadFailure from '@/app/LoadFailure';
-import {loadSavedShift,printSavedShift} from '@/lib/shift-printing';
+import {dispatchSavedShiftCopy,loadSavedShift,printSavedShift} from '@/lib/shift-printing';
 import {openPrintWindow} from '@/lib/printing';
 import { loadReport, reportParams, reportQuery, reportDate, reportMoney, reportPeriod, type ShiftReport } from '@/lib/reports';
 import { ReportFilters, ReportPagination } from '../ReportControls';
@@ -23,7 +24,27 @@ export default function CortesPage() {
   const loadHistory = useCallback((signal: AbortSignal) => loadReport<ShiftReport>(supabase, 'pos_shift_history', reportParams(query), signal), [query]);
   const { data: history, loading: historyLoading, error: historyError, reload: reloadHistory } = useResource<ShiftReport | null>(loadHistory, null);
   const pastShifts = history?.shifts ?? [];
+  const smoothies = posProfile.id === 'smoothies';
+  const shiftPrintInFlight = useRef(false);
+  const [printingShift, setPrintingShift] = useState<string | null>(null);
+  const [printStatus, setPrintStatus] = useState<{ shiftId: string; message: string } | null>(null);
   const reprint = async(id:string) => {
+    if (smoothies) {
+      if (shiftPrintInFlight.current) return;
+      shiftPrintInFlight.current = true;
+      setPrintingShift(id);
+      setPrintStatus(null);
+      try {
+        const { message } = await dispatchSavedShiftCopy(id);
+        setPrintStatus({ shiftId: id, message });
+      } catch (error) {
+        setPrintStatus({ shiftId: id, message: error instanceof Error ? error.message : 'No se pudo comprobar la impresión del corte.' });
+      } finally {
+        shiftPrintInFlight.current = false;
+        setPrintingShift(null);
+      }
+      return;
+    }
     const target=openPrintWindow();if(!target)return;
     try{const report=await loadSavedShift(supabase,id);printSavedShift(target,report,true);}
     catch(error){target.close();alert(error instanceof Error?error.message:'No se pudo recuperar el corte guardado.');}
@@ -161,7 +182,7 @@ export default function CortesPage() {
                   
                   <div className="flex items-center gap-5 w-full md:w-auto">
                     <div className="w-12 h-12 bg-slate-50 rounded-2xl flex items-center justify-center text-slate-400 border border-slate-100 group-hover:bg-white group-hover:shadow-md transition-all">
-                      <button type="button" aria-label={`Reimprimir corte de ${shift.user_name}`} onClick={()=>void reprint(shift.id)}><FileText size={20} strokeWidth={1.5} /> Reimprimir Z</button>
+                      <button type="button" aria-label={`Reimprimir corte de ${shift.user_name}`} disabled={printingShift !== null} onClick={()=>void reprint(shift.id)}><FileText size={20} strokeWidth={1.5} /> {printingShift === shift.id ? 'Enviando…' : 'Reimprimir Z'}</button>
                     </div>
                     <div>
                       <div className="flex items-center gap-2 mb-1">
@@ -176,6 +197,7 @@ export default function CortesPage() {
                       <div className="flex items-center gap-1.5 text-sm font-semibold text-slate-600">
                         <User size={14} className="text-slate-400" /> Atendió: {shift.user_name || 'Cajero'}
                       </div>
+                      {printStatus?.shiftId === shift.id && <p role="status" className="mt-2 text-sm text-slate-600">{printStatus.message}</p>}
                     </div>
                   </div>
 

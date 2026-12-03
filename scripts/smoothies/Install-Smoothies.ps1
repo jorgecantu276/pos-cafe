@@ -7,6 +7,7 @@ param(
     [string]$LanAddress,
     [ValidateRange(1024,65535)][int]$LanPort = 3443,
     [switch]$RenewLanCertificate,
+    [ValidatePattern('^[a-f0-9]{64}$')][string]$ExpectedPreviousDatabaseContract,
     [switch]$NoShortcuts,
     [switch]$Offline
 )
@@ -66,7 +67,10 @@ try {
     $previous = if (Test-Path -LiteralPath $statePath -PathType Leaf) { Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json }
     $releaseRoot = Join-Path (Join-Path $DataDirectory 'versiones') $package.id
     $repair = $previous -and $previous.id -eq $package.id
-    if ($previous -and $previous.databaseContract -ne $package.databaseContract) {
+    if ($ExpectedPreviousDatabaseContract -and (-not $previous -or $previous.databaseContract -ne $ExpectedPreviousDatabaseContract)) {
+        throw 'El contrato de la version instalada no coincide con el plan de mantenimiento.'
+    }
+    if ($previous -and $previous.databaseContract -ne $package.databaseContract -and -not $ExpectedPreviousDatabaseContract) {
         throw 'Esta actualizacion cambia la base. Pide a soporte que haga un respaldo y aplique el cambio.'
     }
     if (-not $repair -and (Get-NetTCPConnection -State Listen -LocalPort 3180 -ErrorAction SilentlyContinue)) {
@@ -192,11 +196,11 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'No se pudo comprobar la base local.' }
     $passwordInSettings = & $node @envArgs -p 'Boolean(process.env.SMOOTHIES_ADMIN_PASSWORD)'
     if ($needAdmin -eq 'yes' -and $passwordInSettings -ne 'true') {
-        $password = Read-Host 'Crea la contrasena de admin (12 caracteres o mas)' -AsSecureString
+        $password = Read-Host 'Crea la contrasena de admin (6 caracteres o mas)' -AsSecureString
         $secret = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($password)
         try {
             $env:SMOOTHIES_ADMIN_PASSWORD = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($secret)
-            if ($env:SMOOTHIES_ADMIN_PASSWORD.Length -lt 12) { throw 'La contrasena debe tener al menos 12 caracteres. Ejecuta de nuevo el instalador.' }
+            if ($env:SMOOTHIES_ADMIN_PASSWORD.Length -lt 6) { throw 'La contrasena debe tener al menos 6 caracteres. Ejecuta de nuevo el instalador.' }
         } finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($secret) }
     }
     try { Invoke-Checked $node ($envArgs + @($prepare)) 'No se pudo preparar el POS. Si el intento ya creo tu cuenta, usa la misma contrasena.' }

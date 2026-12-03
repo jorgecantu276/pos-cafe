@@ -35,7 +35,7 @@ La restauración del respaldo automático se ensaya con `npm run test:restore-bu
 
 ## Paquetes y configuración
 
-Los paquetes del cliente se construyen desde commits revisados y limpios, con su URL/clave pública compiladas y Node portable 24.22.2. El manifiesto y `SHA256.json` identifican cada versión. Un paquete `fixtureOnly: true` es de pruebas y no se entrega para imprimir físicamente.
+Los paquetes del cliente se construyen desde commits revisados y limpios, con su URL/clave pública compiladas y Node portable 24.22.3. El manifiesto y `SHA256.json` identifican cada versión. Un paquete `fixtureOnly: true` es de pruebas y no se entrega para imprimir físicamente.
 
 `scripts/windows/verify-client-release.mjs PAQUETE COMMIT_COMPLETO` comprueba un paquete del cliente reubicado: hashes, arranque, assets, APIs anónimas protegidas y reutilización de instancia. Usa impresión simulada y configuración privada temporal sin clave de servicio; no inicia sesión ni escribe registros en el negocio. El paquete final incluye el restaurador y sus dependencias bajo `backup-tools`, sin instalar npm en caja.
 

@@ -195,7 +195,7 @@ test('Cafe checkout shows the USD total at the active shift rate for every payme
   await render(async screen=>{
     assert.equal(screen.querySelector('.workspace-checkout-usd'),null);
   },createElement(WorkspaceCheckout,{total:130,exchangeRate:16,method:'Efectivo',mxn:'',usd:'',orderType:'En Local',note:'',busy:false,insufficient:false,
-    smoothies:true,onMethod:()=>{},onMXN:()=>{},onUSD:()=>{},onOrderType:()=>{},onNote:()=>{},onClose:()=>{},onConfirm:()=>{}}));
+    smoothies:true,acceptsUSD:false,onMethod:()=>{},onMXN:()=>{},onUSD:()=>{},onOrderType:()=>{},onNote:()=>{},onClose:()=>{},onConfirm:()=>{}}));
 });
 
 test('Cafe shows only actual change for peso, whole-dollar and mixed tender',async()=>{
@@ -224,18 +224,20 @@ test('prototype Cafe checkout keeps totals together and shows only actual peso c
     pagerNumber:1,onMethod:()=>{},onMXN:()=>{},onUSD:()=>{},onOrderType:()=>{},onNote:()=>{},onClose:()=>{},onConfirm:()=>{}}));
 });
 
-test('receiving whole USD uses the real tender and gives peso change without increasing the sale total',async()=>{
+for(const smoothies of [false,true]) test(`${smoothies?'Smoothies':'Café'} accepts whole USD and gives peso change without increasing the sale total`,async()=>{
   let paid:unknown;
   function Checkout(){
     const [mxn,onMXN]=useState(''),[usd,onUSD]=useState('');
     return createElement(WorkspaceCheckout,{total:130,exchangeRate:16,method:'Mixto',mxn,usd,orderType:'En Local',note:'',busy:false,
-      insufficient:Number(mxn)+Number(usd)*16<130,pagerNumber:1,onMethod:()=>{},onMXN,onUSD,onOrderType:()=>{},onNote:()=>{},onClose:()=>{},
+      insufficient:Number(mxn)+Number(usd)*16<130,smoothies,acceptsUSD:true,pagerNumber:smoothies?null:1,onMethod:()=>{},onMXN,onUSD,onOrderType:()=>{},onNote:()=>{},onClose:()=>{},
       onConfirm:()=>{paid={mxn,usd};}});
   }
   await render(async(screen,click)=>{
     await click('Recibir $9 USD');
     assert.equal((screen.querySelector('[aria-label="Recibido USD"]') as HTMLInputElement).value,'9');
-    assert.equal(screen.querySelector('.workspace-change')?.textContent,'Cambio$14.00');
+    assert.equal(screen.querySelector('.workspace-change')?.textContent,smoothies?'Cambio MXN$14.00':'Cambio$14.00');
+    assert.equal(screen.querySelector('footer .workspace-change'), screen.querySelector('.workspace-change'));
+    assert.equal(paid, undefined, 'The cashier can read the change before confirming the payment.');
     assert.equal([...screen.querySelectorAll('button')].find(button=>button.textContent==='.')?.disabled,true);
     assert.equal(screen.querySelector('.workspace-checkout-summary strong')?.textContent,'$130.00');
     await click('Confirmar pago');assert.deepEqual(paid,{mxn:'',usd:'9'});
@@ -243,5 +245,18 @@ test('receiving whole USD uses the real tender and gives peso change without inc
   await render(async screen=>{
     assert.equal([...screen.querySelectorAll('button')].find(button=>button.textContent==='Confirmar pago')?.disabled,true);
   },createElement(WorkspaceCheckout,{total:130,exchangeRate:16,method:'Mixto',mxn:'',usd:'9.25',orderType:'En Local',note:'',busy:false,insufficient:false,
-    pagerNumber:1,onMethod:()=>{},onMXN:()=>{},onUSD:()=>{},onOrderType:()=>{},onNote:()=>{},onClose:()=>{},onConfirm:()=>assert.fail('No USD coins')}));
+    smoothies,acceptsUSD:true,pagerNumber:smoothies?null:1,onMethod:()=>{},onMXN:()=>{},onUSD:()=>{},onOrderType:()=>{},onNote:()=>{},onClose:()=>{},onConfirm:()=>assert.fail('No USD coins')}));
+});
+
+test('Smoothies blocks invalid pasted pesos even when USD covers the sale', async () => {
+  await render(async screen => {
+    assert.equal([...screen.querySelectorAll('button')].find(button => button.textContent === 'Confirmar pago')?.disabled, true);
+    assert.equal(screen.querySelector('.workspace-change')?.textContent, 'Cambio MXN—');
+    assert.match(screen.querySelector('[role="status"]')?.textContent ?? '', /hasta dos decimales/);
+  }, createElement(WorkspaceCheckout, {
+    total: 167, exchangeRate: 18, method: 'Mixto', mxn: '200.999', usd: '10',
+    orderType: 'En Local', note: '', busy: false, insufficient: false, smoothies: true, acceptsUSD: true,
+    onMethod: () => {}, onMXN: () => {}, onUSD: () => {}, onOrderType: () => {}, onNote: () => {},
+    onClose: () => {}, onConfirm: () => assert.fail('Invalid tender must not reach checkout'),
+  }));
 });

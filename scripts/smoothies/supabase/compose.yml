@@ -38,7 +38,7 @@ services:
 
   auth:
     <<: *service
-    image: public.ecr.aws/supabase/gotrue:v2.197.0
+    image: ghcr.io/supabase/gotrue:v2.199.0@sha256:85c8323c05854ba911a8b2968c513e7e1b4cf7ebf75a30124ae923e7127cf01f
     restart: unless-stopped
     depends_on:
       db:
@@ -83,7 +83,7 @@ services:
 
   storage:
     <<: *service
-    image: public.ecr.aws/supabase/storage-api:v1.90.1
+    image: ghcr.io/supabase/storage-api:v1.104.1@sha256:8b0430fabb341cee5c3d1ce2127b550caf1c5d117dd2e285e7ae2bb0f25a0b4b
     restart: unless-stopped
     depends_on:
       db:
@@ -116,7 +116,7 @@ services:
 
   gateway:
     <<: *service
-    image: public.ecr.aws/supabase/kong:2.8.1
+    image: docker.io/kong/kong:3.9.5@sha256:4bbd3148c708da48a8495bc75d86b4863e62ca056b9f22d6ff52e982a2446da1
     restart: unless-stopped
     ports: ["127.0.0.1:__API_PORT__:8000"]
     depends_on:

@@ -4,24 +4,32 @@ import { appendFileSync, closeSync, fsyncSync, openSync, readFileSync } from 'no
 import path from 'node:path';
 import machine from '../config/cafe-printers.json';
 import type { PrintAdapter, PreparedPrint } from './print-journal-server';
-import { printDocumentProfile, type PrintQueues, type SalePrintDocument, type SalePrintJob } from './sale-printing';
+import { printDocumentProfile, smoothiesItemColumns, smoothiesReceiptColumns, type PrintQueues, type SalePrintDocument, type SalePrintJob } from './sale-printing';
 
 export interface PrintConfig {
   mode: 'mock' | 'windows'; directory: string;
   queues: PrintQueues;
   baristaStock: { widthMm: number; heightMm: number } | null;
   mockFaults?: string;
+  smoothiesReceiptPort?: string;
+  smoothiesEnabledAt?: number;
 }
 export function printConfig(env: Record<string, string | undefined> = process.env): PrintConfig {
   if (!['mock', 'windows'].includes(env.POS_PRINT_MODE ?? '')) throw new Error('La impresión local no está configurada.');
   if (!env.POS_PRINT_DATA_DIR || !path.isAbsolute(env.POS_PRINT_DATA_DIR)) throw new Error('Configura una carpeta absoluta y permanente para el registro de impresión.');
   if (/^(?:\\\\|\/\/)/.test(env.POS_PRINT_DATA_DIR)) throw new Error('El registro de impresión requiere un disco local; no uses una carpeta de red.');
-  const queues = { customer: env.POS_PRINT_CUSTOMER_QUEUE || machine.customer.queue, barista: env.POS_PRINT_BARISTA_QUEUE || machine.barista.queue };
+  const smoothiesReceiptPort = env.POS_PRINT_SMOOTHIES_RECEIPT_PORT || undefined;
+  const smoothiesEnabledAt = smoothiesReceiptPort ? Date.parse(env.POS_PRINT_SMOOTHIES_ENABLED_AT ?? '') : undefined;
+  if (smoothiesReceiptPort && (env.NEXT_PUBLIC_POS_PROFILE !== 'smoothies' || env.POS_PRINT_MODE !== 'windows'
+    || !/^COM[1-9]\d{0,2}$/.test(smoothiesReceiptPort) || !Number.isFinite(smoothiesEnabledAt))) {
+    throw new Error('Configura el puerto Bluetooth saliente de Smoothies.');
+  }
+  const queues = { customer: smoothiesReceiptPort || env.POS_PRINT_CUSTOMER_QUEUE || machine.customer.queue, barista: env.POS_PRINT_BARISTA_QUEUE || machine.barista.queue };
   if (queues.customer.toLowerCase() === queues.barista.toLowerCase()) throw new Error('Configura una impresora distinta para tickets y etiquetas.');
   const widthMm = Number(env.POS_PRINT_BARISTA_WIDTH_MM || machine.barista.selectedWidthMm), heightMm = Number(env.POS_PRINT_BARISTA_HEIGHT_MM || machine.barista.selectedHeightMm);
   return { mode: env.POS_PRINT_MODE as PrintConfig['mode'], directory: env.POS_PRINT_DATA_DIR, queues,
     baristaStock: env.POS_PRINT_BARISTA_STOCK_CONFIRMED === '1' && widthMm >= 25 && widthMm <= 150 && heightMm >= 20 && heightMm <= 300 ? { widthMm, heightMm } : null,
-    mockFaults: env.POS_PRINT_MOCK_FAULTS };
+    mockFaults: env.POS_PRINT_MOCK_FAULTS, smoothiesReceiptPort, smoothiesEnabledAt };
 }
 
 export function printerAdapter(config: PrintConfig): PrintAdapter {
@@ -41,6 +49,13 @@ export function printerAdapter(config: PrintConfig): PrintAdapter {
       }, dispose() {} };
     }
     if (process.platform !== 'win32') throw new Error('La impresión física requiere Windows en la PC de caja.');
+    if (config.smoothiesReceiptPort) {
+      if (job.audience !== 'customer' || job.queue !== config.smoothiesReceiptPort
+        || (document.issuerComplete !== true && document.nonFiscal !== true && !document.testOnly)) {
+        throw new Error('La copia no corresponde a la impresora Bluetooth de Smoothies.');
+      }
+      return windowsPrepare(job, document, config);
+    }
     if (job.audience === 'customer' && document.kind!=='phone' && document.issuerComplete !== true && !document.testOnly) throw new Error('Faltan los datos fiscales del emisor. Pide al responsable que los configure.');
     if (printDocumentProfile(job.audience,document) === 'barista' && !config.baristaStock) throw new Error('Falta confirmar el tamaño de las etiquetas y el controlador Bluetooth.');
     return windowsPrepare(job, document, config);
@@ -55,10 +70,59 @@ export function windowsPrintInput(job: SalePrintJob, document: SalePrintDocument
     stock: profile === 'barista' ? config.baristaStock : { widthMm: machine.customer.paperWidthMm, heightMm: machine.customer.paperHeightMm } };
 }
 
+export function bluetoothReceiptBytes(document: SalePrintDocument) {
+  if (document.receiptLayout === 'lumma-fresh-v1') return lummaFreshBluetoothBytes(document);
+  const lines = document.sections.flatMap(section => section.flatMap(line => {
+    const text = line.normalize('NFKD').replace(/\p{M}/gu, '').replace(/[^ -~]/g, ' ').trimEnd();
+    return text.match(/.{1,32}/g) ?? [''];
+  }));
+  const content = Buffer.from(lines.join('\n') + '\n\n\n\n', 'ascii');
+  return Buffer.concat([Buffer.from([0x1b, 0x40]), content]);
+}
+
+function lummaFreshBluetoothBytes(document: SalePrintDocument) {
+  const chunks = [Buffer.from([0x1b, 0x40])];
+  const command = (...bytes: number[]) => chunks.push(Buffer.from(bytes));
+  const write = (value: string) => chunks.push(Buffer.from(value, 'ascii'));
+  for (const [sectionIndex, section] of document.sections.entries()) {
+    for (const [lineIndex, line] of section.entries()) {
+      const style = document.styles?.[sectionIndex]?.[lineIndex];
+      if (style === 'separator') {
+        write('\n' + '-'.repeat(smoothiesReceiptColumns) + '\n\n');
+        continue;
+      }
+      const centered = style === 'brand' || style === 'receipt-heading' || style === 'footer';
+      const bold = style === 'brand' || style === 'receipt-total' || style === 'drink' || style === 'heading';
+      const size = style === 'brand' ? 0x11 : style === 'receipt-total' ? 0x01 : 0;
+      const smallFont = style === 'drink' || style === 'modifier';
+      const columns = style === 'brand' ? smoothiesReceiptColumns / 2
+        : smallFont ? smoothiesItemColumns : smoothiesReceiptColumns;
+      const ascii = line.replace(/×/g, 'x').replace(/·/g, '-')
+        .normalize('NFKD').replace(/\p{M}/gu, '').replace(/[^ -~]/g, ' ').trimEnd();
+      const lines = ascii.match(new RegExp(`.{1,${columns}}`, 'g')) ?? [''];
+      if (centered) command(0x1b, 0x61, 1); // ESC a: center at start of line
+      if (bold) command(0x1b, 0x45, 1); // ESC E: emphasis
+      if (size) command(0x1d, 0x21, size); // GS !: width and height multipliers
+      if (smallFont) command(0x1b, 0x4d, 1); // ESC M: select 42-column Font B
+      write(lines.join('\n') + '\n');
+      if (smallFont) command(0x1b, 0x4d, 0);
+      if (size) command(0x1d, 0x21, 0);
+      if (bold) command(0x1b, 0x45, 0);
+      if (centered) command(0x1b, 0x61, 0);
+    }
+  }
+  write('\n\n\n');
+  return Buffer.concat(chunks);
+}
+
 async function windowsPrepare(job: SalePrintJob, document: SalePrintDocument, config: PrintConfig): Promise<PreparedPrint> {
   // Run the helper under the signed-in cashier's Windows account.
   const executable = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32/WindowsPowerShell/v1.0/powershell.exe');
-  const child = spawn(executable, ['-NoLogo', '-NoProfile', '-NonInteractive', '-File', path.join(process.cwd(), 'scripts/printing/windows-print.ps1')],
+  const helper = config.smoothiesReceiptPort ? 'scripts/smoothies/Print-BluetoothReceipt.ps1' : 'scripts/printing/windows-print.ps1';
+  const input = config.smoothiesReceiptPort
+    ? { port: config.smoothiesReceiptPort, bytes: bluetoothReceiptBytes(document).toString('base64') }
+    : windowsPrintInput(job, document, config);
+  const child = spawn(executable, ['-NoLogo', '-NoProfile', '-NonInteractive', '-File', path.join(process.cwd(), helper)],
     { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
   let readyResolve!: () => void, readyReject!: (error: Error) => void;
   let doneResolve!: () => void, doneReject!: (error: Error) => void;
@@ -82,7 +146,7 @@ async function windowsPrepare(job: SalePrintJob, document: SalePrintDocument, co
     } catch { fail(); }
   });
   child.on('exit', () => { clearTimeout(timer); if (!finished) fail(); });
-  child.stdin.write(JSON.stringify(windowsPrintInput(job,document,config)) + '\n');
+  child.stdin.write(JSON.stringify(input) + '\n');
   try { await ready; }
   catch (error) { clearTimeout(timer); child.kill(); lines.close(); throw error; }
   return { async submit() {

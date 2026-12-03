@@ -1,5 +1,6 @@
 import { packageVersion } from '../releases/version-info.mjs';
 import { operationsDemoFile } from '../operations/package-policy.mjs';
+import { canonicalDatabaseText, packageDatabaseContract } from './database-contract.mjs';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
@@ -10,7 +11,7 @@ import path from 'node:path';
 const source = path.resolve(import.meta.dirname, '../..');
 const output = process.argv[2];
 assert.ok(process.platform === 'win32' && process.arch === 'x64');
-assert.equal(process.version, 'v24.22.2', 'Empaqueta con Node 24.22.2 x64.');
+assert.equal(process.version, 'v24.22.3', 'Empaqueta con Node 24.22.3 x64.');
 assert.ok(output && path.isAbsolute(output) && !existsSync(output), 'Indica una carpeta de salida nueva y absoluta.');
 const nodeLicense = process.env.SMOOTHIES_NODE_LICENSE || path.join(path.dirname(process.execPath), 'LICENSE');
 assert.ok(existsSync(nodeLicense), 'Hace falta la licencia del runtime oficial de Node.');
@@ -74,13 +75,15 @@ try {
   assert.ok(existsSync(path.join(standalone, 'server.js')), 'Falta el servidor portable de Next.');
   cpSync(standalone, runtimePath, { recursive: true, dereference: true, filter: file => !path.basename(file).startsWith('.env') });
   copy(stage, runtimePath, ['public', '.next/static']);
-  rmSync(path.join(runtimePath, 'public/receipt-branding'), { recursive: true, force: true });
+  for (const cafeAsset of ['receipt-branding', 'favicon.ico', 'manifest.json']) {
+    rmSync(path.join(runtimePath, 'public', cafeAsset), { recursive: true, force: true });
+  }
   copy(source, runtimePath, ['supabase/migrations', 'supabase/smoothies', 'supabase/schema.snapshot.json',
-    'scripts/printing/windows-print.ps1', 'scripts/printing/DesktopPrinter.cs', 'scripts/staging/safety.mjs',
+    'scripts/printing/windows-print.ps1', 'scripts/printing/DesktopPrinter.cs', 'scripts/smoothies/Print-BluetoothReceipt.ps1', 'scripts/staging/safety.mjs',
     'scripts/backups/restore-business.mjs', 'scripts/customer/lan.mjs', 'lib/business-backup-format.mjs', 'lib/smoothies-backup-assets.mjs', 'lib/business-backup-export.mjs',
     'config/smoothies-site.example.json', 'config/smoothies-reporting.example.json',
     ...['Install-Smoothies.ps1','Launch-Smoothies.ps1','install-local.mjs','prepare-local.mjs',
-      'provision-supabase.mjs','provision-lan.mjs','New-LanCertificate.ps1','lan.mjs','site-plan.mjs','support-report.mjs','Publish-BackupCopy.ps1','export-backup.mjs','restore-local.mjs','restore-contract.mjs','start-local.mjs','stop-local.mjs','auto-update.mjs',
+      'provision-supabase.mjs','provision-lan.mjs','New-LanCertificate.ps1','lan.mjs','site-plan.mjs','support-report.mjs','Publish-BackupCopy.ps1','export-backup.mjs','restore-local.mjs','restore-contract.mjs','database-contract.mjs','start-local.mjs','stop-local.mjs','auto-update.mjs',
       'Extract-Smoothies-Update.ps1','supabase']
       .map(name => `scripts/smoothies/${name}`)]);
   copy(source, runtimePath, ['BackendOwnership.psm1', 'SupportTransport.psm1', 'SmoothiesSupport.psm1', 'Report-SmoothiesSupport.ps1', 'Install-SmoothiesSupport.ps1', 'support-transport-origin.json'].map(name => `scripts/smoothies/${name}`));
@@ -104,10 +107,14 @@ try {
   const build = readFileSync(path.join(runtimePath, '.next/BUILD_ID'), 'utf8').trim();
   const migrations = ['migrations', 'smoothies'].flatMap(folder => readdirSync(path.join(runtimePath, 'supabase', folder))
     .filter(file => file.endsWith('.sql')).map(file => [file, folder])).sort(([left], [right]) => left.localeCompare(right));
-  const databaseContract = createHash('sha256').update(JSON.stringify([
-    readFileSync(path.join(runtimePath, 'supabase/schema.snapshot.json'), 'utf8'),
-    ...migrations.map(([file, folder]) => [file, readFileSync(path.join(runtimePath, 'supabase', folder, file), 'utf8')]),
-  ])).digest('hex');
+  function writeStableDatabaseFile(relativePath) {
+    const file = path.join(runtimePath, 'supabase', relativePath);
+    const content = canonicalDatabaseText(readFileSync(file, 'utf8'));
+    writeFileSync(file, content, 'utf8');
+    return content;
+  }
+  const databaseContract = packageDatabaseContract(writeStableDatabaseFile('schema.snapshot.json'),
+    migrations.map(([file, folder]) => [file, writeStableDatabaseFile(path.join(folder, file))]));
   const id = createHash('sha256').update(`${build}\n${databaseContract}`).digest('hex').slice(0, 16);
   writeFileSync(path.join(output, 'release.json'), JSON.stringify({ version: 1, ...versionMetadata, build, id, databaseContract }));
   const files = [];

@@ -9,7 +9,7 @@ import {SettingsGroup,SettingsNotice} from '../Settings';
 type Job=SalePrintJob&{cashierId:string;canRetry?:boolean};
 interface Reply {mode:'mock'|'windows';canManage:boolean;actorId:string;jobs:Job[];history:PrintRecoveryAudit[];cashiers:{id:string;full_name:string}[]}
 interface Recovery {orderId:string;audience:PrintAudience;action:PrintRecoveryAction;requestId:string;reason:string;confirmed?:boolean}
-const copy=(audience:PrintAudience)=>audience==='barista'?'Etiqueta del barista':audience==='desserts'?'Comanda de postres':'Ticket del cliente';
+const copy=(audience:PrintAudience,orderId:string)=>orderId.startsWith('shift:')?'Corte de caja':orderId.startsWith('shift-copy:')?'Reimpresión de corte':orderId.startsWith('receipt-copy:')?'Reimpresión del ticket':audience==='barista'?'Etiqueta del barista':audience==='desserts'?'Comanda de postres':'Ticket del cliente';
 const key=(actor:string)=>`pos_print_recovery:v1:${actor}`;
 const states:Record<Job['state'],string>={queued:'Pendiente',preparing:'Preparando',blocked:'Necesita atención',submitting:'Enviando',submitted:'Enviado a Windows',uncertain:'Por comprobar',cancelled:'Cancelado'};
 
@@ -58,7 +58,7 @@ export default function PrintRecoveryPage(){
     {data&&<SettingsGroup title="Impresiones">
       {!data.jobs.length&&<p className="settings-empty">Sin impresiones registradas.</p>}
       {data.jobs.map(job=><article key={`${job.orderId}:${job.audience}`} className="settings-job">
-        <div className="settings-job-heading"><h3>#{job.ticket} · {copy(job.audience)}</h3><span className="settings-badge">{states[job.state]}</span></div>
+        <div className="settings-job-heading"><h3>#{job.ticket} · {copy(job.audience,job.orderId)}</h3><span className="settings-badge">{states[job.state]}</span></div>
         <p>{name(job.cashierId)}</p>
         {(['queued','blocked'].includes(job.state)||job.canRetry)&&<button disabled={busy||!!pending} className="is-primary" onClick={()=>void run({orderId:job.orderId,audience:job.audience,action:'retry',requestId:crypto.randomUUID(),reason:'Reintento solicitado por el responsable.'})}>{job.state==='preparing'?'Reanudar impresión':'Reintentar esta copia'}</button>}
         {job.state==='preparing'&&<p>Espera a que termine. Si no avanza, actualiza en un minuto.</p>}
@@ -69,7 +69,7 @@ export default function PrintRecoveryPage(){
       </article>)}
     </SettingsGroup>}
     {selected&&<section ref={reviewPanel} tabIndex={-1} aria-label="Revisar copia" className="settings-group"><h2>Comprobar copia</h2><div className="settings-surface"><div className="settings-job">
-      <h3>#{selected.ticket} · {copy(selected.audience)}</h3><p>Revisa el papel y los trabajos pendientes en Windows.</p>
+      <h3>#{selected.ticket} · {copy(selected.audience,selected.orderId)}</h3><p>Revisa el papel y los trabajos pendientes en Windows.</p>
       <div className="settings-editor"><label>¿Qué pasó con esta copia?<select aria-label="Resultado de revisión" disabled={busy} value={action} onChange={event=>{setAction(event.target.value as typeof action);setChecked(false);}}>
         {selected.state!=='submitted'&&<option value="confirm_printed">Ya salió en papel</option>}<option value="replace_missing">No salió</option></select></label>
       {action==='replace_missing'&&<SettingsNotice error>No la repongas si sigue pendiente en Windows: podría salir dos veces.</SettingsNotice>}
@@ -77,6 +77,6 @@ export default function PrintRecoveryPage(){
       <label>¿Qué revisaste?<textarea aria-label="Motivo de revisión" placeholder="Describe la revisión" maxLength={300} value={reason} disabled={busy} onChange={event=>setReason(event.target.value)}/>{reason.trim().length>0&&reason.trim().length<10&&<small aria-live="polite">Escribe al menos 10 caracteres.</small>}</label>
       <div className="settings-actions"><button className="is-primary" disabled={busy||!!pending||!checked||reason.trim().length<10} onClick={()=>void run({orderId:selected.orderId,audience:selected.audience,action,requestId:crypto.randomUUID(),reason:reason.trim(),confirmed:true})}>{action==='confirm_printed'?'Marcar como impresa':'Reponer esta copia'}</button><button disabled={busy} onClick={()=>setSelected(null)}>Cancelar</button></div></div>
     </div></div></section>}
-    {!!data?.history.length&&<SettingsGroup title="Historial de revisiones">{data.history.map(item=><article key={item.requestId} className="settings-job settings-history"><h3>#{item.ticket} · {copy(item.audience)}</h3><p>{item.action==='confirm_printed'?'Copia impresa':item.action==='replace_missing'?'Reposición':'Reintento'} · {name(item.actor)}</p><p>{new Date(item.createdAt).toLocaleString('es-MX',{timeZone:'America/Matamoros'})}</p><details className="settings-details"><summary>Ver nota</summary><div><p>{item.reason}</p><p>Cajero: {name(item.owner)}</p></div></details></article>)}</SettingsGroup>}
+    {!!data?.history.length&&<SettingsGroup title="Historial de revisiones">{data.history.map(item=><article key={item.requestId} className="settings-job settings-history"><h3>#{item.ticket} · {copy(item.audience,item.orderId)}</h3><p>{item.action==='confirm_printed'?'Copia impresa':item.action==='replace_missing'?'Reposición':'Reintento'} · {name(item.actor)}</p><p>{new Date(item.createdAt).toLocaleString('es-MX',{timeZone:'America/Matamoros'})}</p><details className="settings-details"><summary>Ver nota</summary><div><p>{item.reason}</p><p>Cajero: {name(item.owner)}</p></div></details></article>)}</SettingsGroup>}
   </div>;
 }

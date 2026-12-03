@@ -92,6 +92,6 @@ export const config = {
      * Ignorar las rutas internas de Next.js y archivos estáticos
      * para no gastar recursos revisando imágenes o el favicon.
      */
-    '/((?!_next/static|_next/image|favicon.ico|sw\\.js$|workbox-[^/]+\\.js$|manifest(?:-smoothies)?\\.json$|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)',
+    '/((?!_next/static|_next/image|sw\\.js$|workbox-[^/]+\\.js$|manifest(?:-smoothies)?\\.json$|.*\\.(?:ico|svg|png|jpg|jpeg|gif|webp)$).*)',
   ],
 };

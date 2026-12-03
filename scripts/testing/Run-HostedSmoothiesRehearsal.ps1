@@ -43,7 +43,7 @@ if (!$EvidenceDirectory.StartsWith($runnerTemporary + '\', [StringComparison]::O
 $node = (Get-Command 'node.exe' -ErrorAction Stop).Source
 $gh = (Get-Command 'gh.exe' -ErrorAction Stop).Source
 $docker = (Get-Command 'docker.exe' -ErrorAction Stop).Source
-if ((& $node '-p' 'process.version').Trim() -cne 'v24.22.2' -or $LASTEXITCODE -ne 0) { throw 'Use the pinned Node 24.22.2 runtime.' }
+if ((& $node '-p' 'process.version').Trim() -cne 'v24.22.3' -or $LASTEXITCODE -ne 0) { throw 'Use the pinned Node 24.22.3 runtime.' }
 $work = Join-Path $runnerTemporary ('smoothies-hosted-rehearsal-' + [guid]::NewGuid().ToString('N'))
 $null = New-Item -ItemType Directory -Path $work
 $null = New-Item -ItemType Directory -Path $EvidenceDirectory
@@ -69,7 +69,7 @@ $ownedProxyRemoved = $false
 $ownedContextRemoved = $false
 $imageCacheProof = $null
 $requiredChecks = @('zip-build-equality','complete-file-index','exact-zip-install','private-config','launch-reuse','browser-offline','json-import',
-    'opening-counts','photos','private-recipes','extra-scope','weekly-special','cash-sale','closing','gzip','backup-attachment','full-restore','signed-live-update','docker-restart','installer-repair',
+    'opening-counts','photos','private-recipes','extra-scope','weekly-special','cash-sale','peso-change-before-payment','closing','stored-nonfiscal-reprint','saved-cut-pc-print','gzip','backup-attachment','full-restore','signed-live-update','docker-restart','installer-repair',
     'external-ciphertext-copy','external-copy-failure-local-preserved','external-copy-restart-retry')
 
 function ConvertTo-SafeRehearsalDiagnostic {

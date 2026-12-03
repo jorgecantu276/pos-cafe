@@ -7,15 +7,17 @@ import { errorMessage } from '@/lib/pos-types';
 import { WorkspaceDialog } from './WorkspaceRegister';
 import { receivedCashMXN } from '@/lib/usd-cash';
 
-export default function DrawerGate({ client, status, actor, isAdmin, reload, logout }: { client: Pick<SupabaseClient,'rpc'>; status: DrawerStatus; actor: string; isAdmin: boolean; reload: () => Promise<unknown>; logout: () => void }) {
+export default function DrawerGate({ client, status, actor, isAdmin, reload, logout, smoothies = false }: { client: Pick<SupabaseClient,'rpc'>; status: DrawerStatus; actor: string; isAdmin: boolean; reload: () => Promise<unknown>; logout: () => void; smoothies?: boolean }) {
   const [mxn, setMXN] = useState(''), [usd, setUSD] = useState(''), [note, setNote] = useState('');
   const [showUSD, setShowUSD] = useState(false);
   const [to, setTo] = useState(''), [busy, setBusy] = useState(false), [error, setError] = useState('');
   const handoff = status.handoff, canAccept = handoff?.to_id === actor;
-  const counted = receivedCashMXN(Number(mxn || 0), Number(usd || 0), handoff?.rate ?? 0);
+  const acceptsUSD = !smoothies || status.rate !== null;
+  const countedUSD = acceptsUSD ? Number(usd || 0) : 0;
+  const counted = receivedCashMXN(Number(mxn || 0), countedUSD, handoff?.rate ?? 0);
   const difference = handoff ? Math.round((counted - handoff.delivered) * 100) / 100 : 0;
-  const validCount = Boolean(mxn.trim()) && Number.isFinite(counted) && Number(mxn) >= 0 && Number(usd) >= 0
-    && Math.round(Number(mxn) * 100) / 100 === Number(mxn) && Math.round(Number(usd || 0) * 100) / 100 === Number(usd || 0);
+  const validCount = Boolean(mxn.trim()) && Number.isFinite(counted) && Number(mxn) >= 0 && countedUSD >= 0
+    && Math.round(Number(mxn) * 100) / 100 === Number(mxn) && Math.round(countedUSD * 100) / 100 === countedUSD;
   const needsReason = validCount && difference !== 0;
   let pendingAccept = false;
   if (canAccept && typeof window !== 'undefined') {
@@ -38,7 +40,7 @@ export default function DrawerGate({ client, status, actor, isAdmin, reload, log
         <p>{handoff.from_name} entregó ${handoff.delivered.toFixed(2)} MXN para {handoff.to_name}.</p>
         {canAccept ? <>
           <label>Efectivo recibido MXN<input aria-label="Efectivo recibido MXN" inputMode="decimal" value={mxn} disabled={busy || pendingAccept} onChange={e => setMXN(e.target.value)} /></label>
-          {showUSD ? <><label>Dólares recibidos<input inputMode="decimal" value={usd} disabled={busy || pendingAccept} onChange={e => setUSD(e.target.value)} /></label><p>1 USD = {handoff.rate} MXN</p></> : <button type="button" disabled={busy || pendingAccept} onClick={() => setShowUSD(true)}>Agregar USD</button>}
+          {acceptsUSD && (showUSD ? <><label>Dólares recibidos<input inputMode="decimal" value={usd} disabled={busy || pendingAccept} onChange={e => setUSD(e.target.value)} /></label><p>1 USD = {handoff.rate} MXN</p></> : <button type="button" disabled={busy || pendingAccept} onClick={() => setShowUSD(true)}>Agregar USD</button>)}
           {validCount && <p role="status">Total recibido: ${counted.toFixed(2)} MXN{needsReason ? ` · Diferencia: ${difference.toFixed(2)} MXN` : ''}</p>}
           {needsReason && <label>Motivo de la diferencia<input aria-label="Motivo de diferencia" maxLength={300} value={note} disabled={busy || pendingAccept} onChange={e => setNote(e.target.value)} /></label>}
         </> : <p>Debe iniciar sesión {handoff.to_name} para recibir la caja. </p>}

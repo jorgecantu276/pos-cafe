@@ -1,5 +1,5 @@
 import { posProfile } from './pos-profile';
-export type PrintFormat = 'receipt' | 'sticker';
+export type PrintFormat = 'receipt' | 'receipt-58mm' | 'sticker';
 
 export function escapeHtml(value: unknown): string {
   return String(value ?? '').replace(/[&<>"']/g, character => ({
@@ -9,12 +9,13 @@ export function escapeHtml(value: unknown): string {
 
 // These are layout dimensions, not a claim about the loaded sticker stock.
 export function printStyles(format: PrintFormat): string {
+  const receiptWidth = format === 'receipt-58mm' ? '58mm' : '72mm';
   return `
-    @page { margin: 0; size: ${format === 'receipt' ? 'auto' : '50mm 30mm'}; }
+    @page { margin: 0; size: ${format === 'sticker' ? '50mm 30mm' : 'auto'}; }
     * { box-sizing: border-box; }
     body { margin: 0; padding: 0; color: #000; background: #fff; }
     img { max-width: 100%; }
-    ${format === 'receipt' ? 'body { width: 72mm; } body > div { max-width: 72mm; }' : `
+    ${format !== 'sticker' ? `body { width: ${receiptWidth}; } body > div { max-width: ${receiptWidth}; }` : `
       .sticker { width: 50mm; height: 30mm; padding: 2mm; overflow: hidden; break-after: page; }
       .sticker:last-child { break-after: auto; }
     `}

@@ -20,6 +20,7 @@ import * as printing from '../lib/printing';
 import * as salePrinting from '../lib/sale-printing';
 import PrintDispatch from '../app/register/PrintDispatch';
 import * as shift from '../lib/shift';
+import * as shiftPrinting from '../lib/shift-printing';
 import * as types from '../lib/pos-types';
 import * as resource from '../lib/use-resource';
 import * as shortcuts from '../lib/register-shortcuts';
@@ -140,7 +141,7 @@ for(const [appearance, role, clipEnabled] of [['owner','cashier',false],['protot
   imports['@/lib/register-shortcuts'] = shortcuts; imports['@/lib/catalog-management'] = catalogManagement;
   imports['./ClipPaymentStatus'] = { default: ClipPaymentStatus, __esModule: true };
   imports['./RecentTickets'] = { default: RecentTickets, __esModule: true };
-  imports['@/lib/shift-printing'] = { printSavedShift: () => { printedCuts++; } };
+  imports['@/lib/shift-printing'] = { ...shiftPrinting, printSavedShift: () => { printedCuts++; } };
   new Function('require', 'exports', compiled)((name: string) => name === '@/components/ProductPhoto' ? { default: ProductPhoto, __esModule: true } : imports[name] ?? nodeRequire(name), exports);
   const button = (text: string) => {
     const element = [...dom.window.document.querySelectorAll('button')].find(b => (b.getAttribute('aria-label')??b.textContent?.trim()) === text);

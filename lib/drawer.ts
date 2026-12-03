@@ -33,7 +33,7 @@ export async function loadDrawerStatus(client: Client, signal?: AbortSignal): Pr
   return value;
 }
 export function hasDrawerRequest(storage: Storage, actor: string, operation: Operation) { return storage.getItem(drawerRequestKey(actor, operation)) !== null; }
-async function submit(client: Client, storage: Storage, pending: Pending) {
+async function submit(client: Client, storage: Storage, pending: Pending, onSavedCut?: (report: ShiftReport) => void) {
   const key = drawerRequestKey(pending.actor, pending.operation), raw = JSON.stringify(pending);
   const { data, error } = await rpc(client, functions[pending.operation], { p_request: pending.request, p_payload: pending.payload });
   if (error) {
@@ -48,6 +48,7 @@ async function submit(client: Client, storage: Storage, pending: Pending) {
     || (pending.operation === 'customer' && (typeof data.customer?.id !== 'string' || typeof data.customer.name !== 'string' || !Number.isFinite(data.customer.points)))
     || (pending.operation === 'rate' && data.rate !== pending.payload.rate)) throw new Error('El cambio sigue pendiente. Compruébalo antes de repetirlo.');
   if (storage.getItem(key) !== raw) throw new Error('Hay cambios en otra ventana. Actualiza la página.');
+  if (['handoff', 'manager_close'].includes(pending.operation) && data.report?.id) onSavedCut?.(data.report);
   storage.removeItem(key); return data;
 }
 async function locked<T>(actor: string, operation: Operation, action: () => Promise<T>): Promise<T> {
@@ -56,29 +57,32 @@ async function locked<T>(actor: string, operation: Operation, action: () => Prom
     if (!lock) throw new Error('Se está guardando en otra ventana.'); return action();
   });
 }
-export async function drawerWrite(client: Client, storage: Storage, actor: string, operation: Operation, payload: Record<string, unknown>) {
+export async function drawerWrite(client: Client, storage: Storage, actor: string, operation: Operation, payload: Record<string, unknown>,
+  onSavedCut?: (report: ShiftReport) => void) {
   return locked(actor, operation, async () => {
     const key = drawerRequestKey(actor, operation), existing = storage.getItem(key);
     if (existing) throw new Error('Comprueba el cambio pendiente antes de guardar otro.');
     const pending: Pending = { actor, operation, request: crypto.randomUUID(), payload: { ...payload, actor_id: actor } };
     storage.setItem(key, JSON.stringify(pending));
-    return submit(client, storage, pending);
+    return submit(client, storage, pending, onSavedCut);
   });
 }
-export async function recoverDrawerRequest(client: Client, storage: Storage, actor: string, operation: Operation) {
+export async function recoverDrawerRequest(client: Client, storage: Storage, actor: string, operation: Operation,
+  onSavedCut?: (report: ShiftReport) => void) {
   // Empty read-only recovery must not contend with Strict Mode's duplicate load.
   if (!hasDrawerRequest(storage, actor, operation)) return null;
   return locked(actor, operation, async () => {
     const raw = storage.getItem(drawerRequestKey(actor, operation)); if (!raw) return null;
     const pending = JSON.parse(raw) as Pending;
     if (pending.actor !== actor || pending.operation !== operation || typeof pending.request !== 'string' || !pending.payload || typeof pending.payload !== 'object') throw new Error('No se pudo leer el cambio pendiente. Pide ayuda al responsable.');
-    return submit(client, storage, pending);
+    return submit(client, storage, pending, onSavedCut);
   });
 }
-export async function beginDrawerHandoff(client: Client, storage: Storage, actor: string, summary: ShiftSummary, counted: number, to: string): Promise<ShiftReport> {
-  const result = hasDrawerRequest(storage, actor, 'handoff') ? await recoverDrawerRequest(client, storage, actor, 'handoff') :
+export async function beginDrawerHandoff(client: Client, storage: Storage, actor: string, summary: ShiftSummary, counted: number,
+  to: string, onSavedCut?: (report: ShiftReport) => void): Promise<ShiftReport> {
+  const result = hasDrawerRequest(storage, actor, 'handoff') ? await recoverDrawerRequest(client, storage, actor, 'handoff', onSavedCut) :
     await drawerWrite(client, storage, actor, 'handoff', { register: summary.register_id, counted: Math.round(counted*100)/100, to, expenses: summary.expenses,
-      preview: { cash_sales: summary.cash_sales, total_sales: summary.total_sales, expenses_revision: summary.expenses_revision } });
+      preview: { cash_sales: summary.cash_sales, total_sales: summary.total_sales, expenses_revision: summary.expenses_revision } }, onSavedCut);
   return result.report;
 }
 export async function enrollCustomer(client: Client, storage: Storage, actor: string, payload: Record<string, unknown>): Promise<Customer> {

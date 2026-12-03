@@ -141,6 +141,7 @@ try {
     });
   }
   await page.goto(`${base}/login`);
+  assert.equal(await page.locator('link[rel~="icon"][href*="favicon"]').count(), 0);
   await page.getByRole('button', { name: 'Administrador', exact: true }).click();
   assert.equal(await page.getByLabel('Contraseña', { exact: true }).evaluate(input => input === document.activeElement), true);
   await page.screenshot({ path: path.join(artifacts, 'POS Smoothies - Acceso.png') });
@@ -149,12 +150,32 @@ try {
   await page.waitForURL(`${base}/`);
   if (audit) {
     const opening = page.getByRole('dialog', { name: 'Abrir caja' });
+    await opening.waitFor();
+    assert.equal(await opening.getByLabel('Dólares iniciales', { exact: true }).count(), 0);
+    assert.equal(ok(await admin.rpc('pos_drawer_status')).rate, null);
+    await opening.getByRole('link', { name: 'tipo de cambio' }).click();
+    await page.getByRole('button', { name: 'Editar tipo de cambio' }).click();
+    await page.getByLabel('Tipo de cambio guardado MXN por USD').fill('20');
+    await page.getByRole('button', { name: 'Guardar', exact: true }).click();
+    await page.getByText('1 USD = 20 MXN', { exact: true }).waitFor();
+    await page.getByRole('link', { name: 'Volver a caja' }).click();
     await opening.getByRole('spinbutton', { name: 'Piezas de 100 pesos' }).fill('3');
-    assert.equal(await opening.getByLabel('Dólares iniciales').count(), 0);
+    await opening.getByLabel('Dólares iniciales', { exact: true }).fill('1');
+    await opening.getByText('$320.00', { exact: true }).waitFor();
     await opening.getByRole('button', { name: 'Abrir caja', exact: true }).click();
     await opening.waitFor({ state: 'hidden' });
-    assert.equal(ok(await admin.rpc('pos_drawer_status')).rate, null);
-    console.log('PASS: primera apertura real con $300 MXN y sin configurar dólares.');
+    assert.equal(ok(await admin.rpc('pos_drawer_status')).rate, 20);
+    const shiftId = ok(await admin.rpc('pos_drawer_status')).active.id;
+    await page.goto(`${base}/admin/caja`);
+    for (const value of ['18', '20']) {
+      await page.getByRole('button', { name: 'Editar tipo de cambio' }).click();
+      await page.getByLabel('Tipo de cambio guardado MXN por USD').fill(value);
+      await page.getByRole('button', { name: 'Guardar', exact: true }).click();
+      await page.getByText('Tipo de cambio guardado.', { exact: true }).waitFor();
+      assert.equal(ok(await admin.rpc('pos_drawer_status')).rate, Number(value));
+      assert.equal(ok(await admin.rpc('pos_drawer_status')).active.id, shiftId);
+    }
+    console.log('PASS: primera apertura con $300 MXN y $1 USD al tipo de cambio guardado.');
     await page.goto(`${base}/admin/productos`);
     await page.getByText('Importar formulario de smoothies', { exact: true }).click();
     const importFile = { name: 'menu-smoothies.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(form)) };
@@ -195,7 +216,7 @@ try {
     const recipeName = 'Mango con coco';
     const privateNote = 'Probar con menos hielo para que quede más cremoso.';
     await page.goto(`${base}/admin/productos`);
-    await page.getByRole('link', { name: 'Ir a mis recetas', exact: true }).click();
+    await page.goto(`${base}/admin/recetario`);
     await page.getByRole('button', { name: 'Nueva receta' }).click();
     await page.getByLabel('Nombre de la receta').fill(recipeName);
     await page.getByLabel('Ingredientes y cantidades').fill('150 g de mango\n120 ml de leche de coco\n40 g de hielo');
@@ -248,21 +269,12 @@ try {
     assert.equal((await staff.rpc('pos_smoothies_recipes')).error?.code, '42501');
     assert.ok((await createClient(config.api, config.anon, { auth }).rpc('pos_smoothies_recipes')).error);
 
-    await page.getByRole('button', { name: 'Llevar al menú', exact: true }).click();
-    await page.getByRole('heading', { name: 'Crear borrador del menú', exact: true }).waitFor();
-    await page.getByLabel('Nombre en el menú').fill(`${recipeName} 16 oz`);
-    await page.getByLabel('Precio de venta (MXN)').fill('89.50');
-    await page.getByRole('button', { name: 'Crear borrador', exact: true }).click();
-    await page.getByText('Tu producto está fuera de venta. Revisa el nombre y el precio antes de activarlo.', { exact: true }).waitFor();
-    const trials = ok(await admin.rpc('pos_smoothies_recipe_trials', { p_recipe: card.id }));
-    const productId = ok(await admin.rpc('pos_publish_smoothies_recipe', { p_recipe: card.id, p_trial: trials[0].id, p_name: `${recipeName} 16 oz`, p_price: 89.5 }));
-    const products = ok(await admin.from('products').select('id, name, price, description, is_active').eq('name', `${recipeName} 16 oz`));
-    assert.equal(products.length, 1);
-    assert.equal(products[0].id, productId);
-    assert.equal(Number(products[0].price), 89.5);
-    assert.ok(!products[0].description);
-    assert.equal(products[0].is_active, false);
-    await page.getByRole('link', { name: 'Revisar y poner en venta', exact: true }).click();
+    assert.equal(await page.getByRole('button', { name: 'Llevar al menú', exact: true }).count(), 0);
+    assert.equal(ok(await admin.from('products').select('id').eq('name', `${recipeName} 16 oz`)).length, 0);
+    const { id: productId } = ok(await service.from('products').insert({
+      name: `${recipeName} 16 oz`, price: 89.5, category: 'Smoothies', is_active: false,
+    }).select('id').single());
+    await page.goto(`${base}/admin/productos`);
     if (audit) {
       await page.getByRole('button', { name: 'Extras', exact: true }).click();
       await page.getByRole('button', { name: 'Nuevo extra', exact: true }).click();
@@ -308,14 +320,31 @@ try {
     await page.getByRole('button', { name: `Reducir cantidad de ${recipeName} 16 oz` }).click();
     assert.equal(await page.getByRole('button', { name: /Control de entrega/ }).count(), 0);
     await page.getByRole('button', { name: 'Cobrar', exact: true }).click();
+    const payment = page.getByRole('dialog', { name: 'Cobrar', exact: true });
+    const changePreview = payment.locator('footer .workspace-change');
     await page.getByRole('group', { name: 'Billetes recibidos' }).getByRole('button', { name: '$100', exact: true }).click();
-    await page.getByText('$10.50', { exact: true }).waitFor();
+    await changePreview.getByText('$10.50', { exact: true }).waitFor();
+    await page.getByRole('button', { name: 'USD', exact: true }).click();
+    assert.equal(await page.getByLabel('Recibido MXN', { exact: true }).count(), 0);
+    await page.getByRole('button', { name: 'MXN + USD', exact: true }).click();
+    await page.getByRole('button', { name: 'Recibir $5 USD', exact: true }).click();
+    assert.equal(await page.getByLabel('Recibido MXN').inputValue(), '');
+    assert.equal(await page.getByLabel('Recibido USD').inputValue(), '5');
+    await changePreview.getByText('$10.50', { exact: true }).waitFor();
+    await page.getByLabel('Recibido MXN').fill('40');
+    await page.getByLabel('Recibido USD').fill('3');
+    await changePreview.getByText('$10.50', { exact: true }).waitFor();
+    assert.equal(await changePreview.getByText('Cambio MXN', { exact: true }).isVisible(), true);
     const savedSale = page.waitForResponse(response => response.url().endsWith('/rpc/pos_checkout'));
     await page.getByRole('button', { name: 'Confirmar pago' }).click();
     const saleReply = await savedSale;
     assert.equal(saleReply.status(), 200, await saleReply.text());
     const sale = await saleReply.json();
     assert.equal(sale.pager_number, null);
+    assert.equal(sale.payment_method, 'mixto');
+    assert.equal(sale.tender_mxn, 40);
+    assert.equal(sale.tender_usd, 3);
+    assert.equal(sale.exchange_rate, 20);
     assert.equal(sale.change_mxn, 10.5);
     await page.getByText(`Pedido #${sale.ticket_number}`).waitFor();
     if (audit) {
@@ -335,27 +364,102 @@ try {
     await page.screenshot({ path: path.join(artifacts, 'POS Smoothies - Cobro por folio.png') });
     await page.getByRole('button', { name: 'Nueva venta' }).click();
     if (audit) {
+      let nativePopups = 0;
+      page.on('popup', () => { nativePopups++; });
       await page.getByRole('button', { name: 'Terminar turno' }).click();
       const closing = page.getByRole('dialog', { name: 'Cierre de caja' });
       await closing.getByLabel('Concepto del gasto').fill('Vasos de prueba');
       await closing.getByLabel('Importe del gasto').fill('9.50');
       await closing.getByRole('button', { name: 'Registrar gasto' }).click();
       await closing.getByText('Vasos de prueba', { exact: true }).waitFor();
-      assert.equal(await closing.getByLabel('Dólares finales').count(), 0);
       await closing.getByLabel('Piezas de 100 pesos al cierre').fill('3');
-      await closing.getByLabel('Piezas de 20 pesos al cierre').fill('4');
+      await closing.getByLabel('Piezas de 20 pesos al cierre').fill('1');
+      await closing.getByLabel('Dólares finales').fill('4');
       await closing.getByRole('checkbox', { name: /Terminé de contar/ }).check();
       assert.ok(await closing.getByText('Caja Cuadrada').isVisible());
       const closeResponse = page.waitForResponse(response => response.url().endsWith('/rpc/pos_close_shift'));
+      const cutResponse = page.waitForResponse(response => new URL(response.url()).pathname === '/api/shift-printing');
       page.on('dialog', dialog => dialog.type() === 'confirm' ? dialog.accept() : dialog.dismiss());
       await closing.getByRole('button', { name: 'Confirmar cierre' }).click();
       assert.equal((await closeResponse).status(), 200);
       await closing.waitFor({ state: 'hidden' });
+      const cut = await cutResponse;
+      assert.equal(cut.status(), 200, await cut.text());
+      const cutRequest = cut.request().postDataJSON();
+      const cutResult = await cut.json();
+      assert.deepEqual(cutResult.jobs.map(job => [job.orderId, job.audience, job.state]),
+        [[`shift:${cutRequest.shiftId}`, 'customer', 'submitted']]);
+      await page.getByText('Corte registrado en la cola de prueba.', { exact: true }).waitFor();
+      const repeatPrint = (pathname, payload) => page.evaluate(async ({ pathname, payload }) => {
+        const response = await fetch(pathname, {
+          method: 'POST', headers: { 'Content-Type': 'application/json', 'x-pos-print': '1' },
+          body: JSON.stringify(payload),
+        });
+        return { status: response.status, body: await response.json() };
+      }, { pathname, payload });
+      const cutRepeat = await repeatPrint('/api/shift-printing', cutRequest);
+      assert.equal(cutRepeat.status, 200);
+      assert.equal(cutRepeat.body.jobs[0].orderId, cutResult.jobs[0].orderId);
+      assert.equal(cutRepeat.body.jobs[0].attempts, 1);
       assert.equal(ok(await admin.rpc('pos_drawer_status')).active, null);
       await page.goto(`${base}/admin/cortes`);
       await page.getByText('No hay un turno abierto', { exact: true }).waitFor();
       assert.equal((await stack.db.query('select count(*)::int as n from public.shifts')).rows[0].n, 1);
-      console.log('PASS: gasto, conteo de $380 MXN, cierre e historial de turno.');
+      const cutCopyResponse = page.waitForResponse(response => new URL(response.url()).pathname === '/api/shift-printing');
+      await page.getByRole('button', { name: /^Reimprimir corte de / }).click();
+      const cutCopyReply = await cutCopyResponse;
+      assert.equal(cutCopyReply.status(), 200, await cutCopyReply.text());
+      const cutCopyRequest = cutCopyReply.request().postDataJSON();
+      const cutCopyId = `shift-copy:${cutRequest.shiftId}:${cutCopyRequest.copyId}`;
+      assert.deepEqual((await cutCopyReply.json()).jobs.map(job => [job.orderId, job.audience, job.state]),
+        [[cutCopyId, 'customer', 'submitted']]);
+      await page.getByText('Copia del corte registrada en la cola de prueba.', { exact: true }).waitFor();
+      const cutCopyRepeat = await repeatPrint('/api/shift-printing', cutCopyRequest);
+      assert.equal(cutCopyRepeat.status, 200);
+      assert.equal(cutCopyRepeat.body.jobs[0].orderId, cutCopyId);
+      assert.equal(cutCopyRepeat.body.jobs[0].attempts, 1);
+      console.log('PASS: venta mixta, cambio en pesos, gasto y cierre cuadrado con $320 MXN y $4 USD.');
+      await page.goto(`${base}/admin/ventas`);
+      const folio = String(sale.ticket_number).padStart(4, '0');
+      await page.getByText(`#${folio}`, { exact: true }).click();
+      const receiptResponse = page.waitForResponse(response => new URL(response.url()).pathname === '/api/receipts'
+        && response.request().method() === 'POST');
+      await page.getByRole('button', { name: 'Reimprimir ticket', exact: true }).click();
+      const response = await receiptResponse;
+      assert.equal(response.status(), 200, await response.text());
+      const receipt = await response.json();
+      const receiptRequest = response.request().postDataJSON();
+      const copyId = `receipt-copy:${sale.id}:${receiptRequest.copyId}`;
+      assert.deepEqual(receipt.jobs.map(job => [job.orderId, job.audience, job.state]), [[copyId, 'customer', 'submitted']]);
+      await page.getByText('Copia registrada en impresión de prueba.', { exact: true }).waitFor();
+      const reprintRepeat = await repeatPrint('/api/receipts', receiptRequest);
+      assert.equal(reprintRepeat.status, 200);
+      assert.equal(reprintRepeat.body.jobs[0].orderId, copyId);
+      assert.equal(reprintRepeat.body.jobs[0].attempts, 1);
+      const journal = new DatabaseSync(path.join(portableHome, 'impresion', 'mock-jobs.sqlite'), { readOnly: true });
+      try {
+        assert.equal(journal.prepare('select count(*) as n from jobs where order_id=?').get(sale.id).n, 2);
+        const job = journal.prepare("select document, attempts from jobs where order_id=? and audience='customer' and state='submitted'");
+        const shift = job.get(cutResult.jobs[0].orderId);
+        assert.equal(shift.attempts, 1);
+        const slip = JSON.parse(shift.document).sections.flat().join('\n');
+        assert.match(slip, /Corte de caja/i);
+        assert.match(slip, /89\.50/);
+        assert.match(slip, /Vasos de prueba/);
+        const shiftCopy = job.get(cutCopyId);
+        assert.equal(shiftCopy.attempts, 1);
+        assert.match(JSON.parse(shiftCopy.document).sections.flat().join('\n'), /REIMPRESIÓN/i);
+        const copy = job.get(copyId);
+        assert.equal(copy.attempts, 1);
+        const printed = JSON.parse(copy.document).sections.flat().join('\n');
+        assert.match(printed, /REIMPRESIÓN/i);
+        assert.match(printed, /Lumma Fresh/);
+        assert.match(printed, /Recibido \$100\.00 MXN/);
+        assert.match(printed, /Cambio\s+\$10\.50 MXN/);
+        assert.doesNotMatch(printed, /USD|RFC|datos fiscales/);
+      } finally { journal.close(); }
+      assert.equal(nativePopups, 0);
+      console.log('PASS: the saved cut and explicit nonfiscal MXN reprint use the PC journal, without browser print popups or double submission.');
       await page.goto(`${base}/admin/respaldos`);
       const createBackup = page.getByRole('button', { name: 'Crear respaldo' });
       const backupResponse = page.waitForResponse(response => response.url().endsWith('/api/backups') && response.request().headers()['x-pos-backup'] === '1');
@@ -412,6 +516,10 @@ try {
         const restoredJournal = new DatabaseSync(path.join(printDirectory, 'mock-jobs.sqlite'), { readOnly: true });
         try {
           assert.equal(restoredJournal.prepare("select count(*) as total from jobs where order_id=? and state='submitted'").get(sale.id).total,2);
+          const restoredCopy = restoredJournal.prepare("select attempts from jobs where order_id=? and audience='customer' and state='submitted'");
+          assert.equal(restoredCopy.get(cutResult.jobs[0].orderId).attempts, 1);
+          assert.equal(restoredCopy.get(cutCopyId).attempts, 1);
+          assert.equal(restoredCopy.get(copyId).attempts, 1);
         } finally { restoredJournal.close(); }
         const recovered = createClient(target.config.api, target.config.anon, { auth });
         ok(await recovered.auth.signInWithPassword({ email: 'admin@smoothies.local', password: config.password }));
@@ -421,18 +529,19 @@ try {
         assert.equal(sha256(Buffer.from(await restoredPhoto.arrayBuffer())),sha256(photo));
         assert.deepEqual(ok(await recovered.rpc('pos_smoothies_opening_plan')).map(row => row.counted),[2.375,0]);
         assert.equal((await target.db.query('select count(*)::int as n from cafe_private.smoothies_recipe_trials')).rows[0].n, 2);
-        assert.equal((await target.db.query('select count(*)::int as n from public.orders')).rows[0].n, 1);
+        assert.deepEqual((await target.db.query('select tender_mxn::float8, tender_usd::float8, exchange_rate::float8, change_mxn::float8 from public.orders')).rows,
+          [{ tender_mxn: 40, tender_usd: 3, exchange_rate: 20, change_mxn: 10.5 }]);
         assert.equal((await target.db.query("select count(*)::int as n from public.cash_registers where status='closed'")).rows[0].n, 1);
       } finally { await target.cleanup(); }
-      console.log('PASS: respaldo cifrado restaurado en otra base, con acceso, venta, corte, recetas, conteos, foto idéntica y dos impresiones registradas.');
+      console.log('PASS: respaldo cifrado restaurado en otra base, con acceso, venta, corte, recetas, conteos, foto idéntica y el diario de venta, corte y reimpresión.');
     }
     await page.goto(`${base}/admin`);
-    const today = page.getByRole('region', { name: 'De tu receta a la barra', exact: true });
+    const today = page.getByRole('region', { name: 'Resumen de hoy', exact: true });
     await today.getByText('$89.50', { exact: true }).waitFor();
     await today.getByRole('button', { name: 'Actualizar ventas', exact: true }).click();
     await today.getByText('$89.50', { exact: true }).waitFor();
     await page.screenshot({ path: path.join(artifacts, 'POS Smoothies - Hoy en la barra.png') });
-    await today.getByRole('link', { name: /^2\. Prepara tu menú/ }).click();
+    await page.goto(`${base}/admin/productos`);
     await page.locator('summary').filter({ hasText: 'Especial de la semana' }).click();
     await page.getByLabel('Smoothie destacado').waitFor();
     console.log('PASS: exact installed package completed import, catalog, recipe, sale, closing, and full backup restoration with external browser requests blocked.');

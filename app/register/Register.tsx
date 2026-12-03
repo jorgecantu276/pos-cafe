@@ -1,6 +1,6 @@
 'use client';
 import { posProfile } from '@/lib/pos-profile';
-import { receivedCashMXN, usdCashQuote } from '@/lib/usd-cash';
+import { parsePesoTender, receivedCashMXN, usdCashQuote } from '@/lib/usd-cash';
 
 import Image from 'next/image';
 import ProductPhoto from '@/components/ProductPhoto';
@@ -28,9 +28,9 @@ import PrintDispatch from './PrintDispatch';
 import PagerPicker from './PagerPicker';
 import PhoneOrders,{PhoneOrderContact} from './PhoneOrders';
 import {beginPhoneRequest,canPrintPhoneOrder,completePhoneRequest,getPhoneOrder,readPhoneRequest,submitPhoneRequest,validPhoneContact,withPhoneLock,type PhoneOrder,type PhoneRequest,type PhoneReturn} from '@/lib/phone-orders';
-import { printSavedShift } from '@/lib/shift-printing';
+import { dispatchSavedShift, printSavedShift, retainCutPrintIntent, type ShiftPrintStatus } from '@/lib/shift-printing';
 import { confirmClosingPrints } from '@/lib/closing-print-check';
-import { printHistoricalReceipt } from '@/lib/receipt-reprint';
+import { dispatchHistoricalReceipt, printHistoricalReceipt } from '@/lib/receipt-reprint';
 import './printing.css';
 import { rememberSalePrint,rememberPhonePrint } from '@/lib/sale-printing';
 import type { ShiftReport } from '@/lib/shift';
@@ -92,6 +92,7 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
   const [userName, setUserName] = useState('Barista');
   const [isAdmin,setIsAdmin]=useState(false);
   const [drawer, setDrawer] = useState<DrawerStatus | null>(null);
+  const acceptsUSD = !smoothies || drawer?.rate != null;
   const [drawerActor, setDrawerActor] = useState('');
   const [closeAction, setCloseAction] = useState<'close'|'handoff'>('close');
   const [countConfirmed,setCountConfirmed] = useState(false);
@@ -141,6 +142,8 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
   const [showApertura, setShowApertura] = useState(false);
   const [showCierre, setShowCierre] = useState(false);
   const [savedExit, setSavedExit] = useState<'close' | 'handoff' | null>(null);
+  const [savedCutPrint, setSavedCutPrint] = useState<(ShiftPrintStatus & { id: string }) | null>(null);
+  const activeCutPrint = useRef<{ owner: string; id: string } | null>(null);
   const [closeCheck, setCloseCheck] = useState<{ register: string; action: 'close' | 'handoff'; error: string } | null>(null);
   const [preparingNextShift, setPreparingNextShift] = useState(false);
   const nextShiftLoad = useRef(false);
@@ -215,7 +218,7 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
       checkoutInFlight.current = false;
       shiftSummary.current = null;
       setExpenses([]); setShowCierre(false); setExpenseError(null); setSavingExpense(false); setIsClosingShift(false);
-      shiftSaved.current = false; setSavedExit(null); setCloseCheck(null); setLogoutError(false);
+      shiftSaved.current = false; setSavedExit(null); setSavedCutPrint(null); setCloseCheck(null); setLogoutError(false);
       useCartStore.getState().clearCart(); setActiveCustomer(null); setCheckoutReview(null);
       setIsProcessingCheckout(false); setShowCheckoutModal(false); setShowPostSaleModal(false); setSelectedProduct(null); setSelectedFamilyId(null); setSavedSale(null);
       setPhonePending(null);setPhoneError('');setPhoneBusy(false);phoneInFlight.current=false;setShowPhoneContact(false);setShowPhoneOrders(false);setSelectedPhoneOrder(null);setSavedPhone(null);setPhonePrintId('');setPhonePrintNotice('');
@@ -232,6 +235,19 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
     };
   }, [router]);
 
+  const requestCutPrint = useCallback(async (owner: string, id: string) => {
+    if (activeCutPrint.current?.owner === owner && activeCutPrint.current.id === id) return;
+    const request = { owner, id };
+    activeCutPrint.current = request;
+    setSavedCutPrint({ id, message: 'Enviando el corte a la impresora…', canCheckAgain: false });
+    const finish = (status: ShiftPrintStatus) => {
+      if (draftOwner.current === owner && activeCutPrint.current === request) setSavedCutPrint({ id, ...status });
+    };
+    try { finish(await dispatchSavedShift(id, { storage: localStorage, checkoutKey: checkoutReviewKey.current })); }
+    catch { finish({ message: 'El corte se guardó. No se pudo comprobar su impresión.', canCheckAgain: true }); }
+    finally { if (activeCutPrint.current === request) activeCutPrint.current = null; }
+  }, []);
+
   const loadPOS = useCallback(async (signal: AbortSignal) => {
     const { data: { user }, error: authError } = await withDeadline(() => supabase.auth.getUser(), { signal });
     if (authError) throw authError;
@@ -240,8 +256,9 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
     const profile = await supabase.from('profiles').select('full_name,role,is_active').eq('id',user.id).abortSignal(signal).single();
     if (profile.error || !profile.data?.is_active || !['admin','cashier','barista'].includes(profile.data.role)) throw new Error('Tu perfil no tiene acceso o falta actualizar la base de datos.');
     await recoverPendingExpenses(supabase, localStorage, user.id);
-    await recoverShiftClose(supabase, localStorage, user.id);
-    await recoverDrawerRequest(supabase, localStorage, user.id, 'handoff');
+    const retainCut = retainCutPrintIntent(smoothies, user.id);
+    const recoveredClose = await recoverShiftClose(supabase, localStorage, user.id, retainCut);
+    const recoveredHandoff = await recoverDrawerRequest(supabase, localStorage, user.id, 'handoff', retainCut);
     await recoverDrawerRequest(supabase, localStorage, user.id, 'accept');
     const drawer = await loadDrawerStatus(supabase, signal);
     const [catalog, extras, shift, inventory] = await Promise.all([
@@ -253,8 +270,8 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
     for (const result of [catalog, extras, shift]) if (result.error) throw result.error;
     if (shift.data && !shift.data.exchange_rate) throw new Error('El turno anterior requiere conciliación antes de usar esta versión.');
     const summary = shift.data ? await restoreShiftExpenses(supabase, localStorage, user.id, shift.data.id, signal) : null;
-    return { user, drawer, profile:profile.data, products:(catalog.data || []).map(row => ({...catalogProduct(row),inventory:inventory.get(row.id)})), extras:(extras.data || []) as ExtraRow[], shift:shift.data, summary };
-  }, [sessionActor]);
+    return { user, drawer, profile:profile.data, products:(catalog.data || []).map(row => ({...catalogProduct(row),inventory:inventory.get(row.id)})), extras:(extras.data || []) as ExtraRow[], shift:shift.data, summary, recoveredClose, recoveredHandoff };
+  }, [sessionActor, smoothies]);
   const applyPOS = useCallback((data: Awaited<ReturnType<typeof loadPOS>> | null) => {
     if (!data) { router.replace('/login'); return; }
     if (shiftSaved.current && draftOwner.current === data.user.id && !nextShiftLoad.current) return;
@@ -268,6 +285,7 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
     shiftMemoryKey.current = `mi_cafe_shift:${data.user.id}`;
     shiftSaved.current = false;
     if (nextShiftLoad.current) {
+      activeCutPrint.current = null;
       setBreakdown(DENOMINATIONS.reduce<Record<number, number>>((counts, denomination) => {
         counts[denomination] = 0;
         return counts;
@@ -275,6 +293,7 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
       setDollarsInBox('');
       setCountConfirmed(false);
       setSavedExit(null);
+      setSavedCutPrint(null);
       setLogoutError(false);
     }
     shiftSummary.current = data.summary; setExpenseError(null);
@@ -308,11 +327,20 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
     if (data.shift) {
       const shift = data.shift;
       setRegisterId(shift.id); setShiftStartTime(shift.opened_at); setStartingCash(Number(shift.initial_balance));
-      setExchangeRate(String(shift.exchange_rate));
+      setExchangeRate(String(data.summary!.exchange_rate));
       setExpenses(data.summary!.expenses); setCashSales(data.summary!.cash_sales);
       setShowApertura(false);
-    } else { setRegisterId(''); setExpenses([]); setCashSales(0); setExchangeRate(data.drawer.rate ? String(data.drawer.rate) : smoothies ? '1' : ''); setShowApertura(true); }
-  }, [router, smoothies]);
+    } else {
+      setRegisterId(''); setExpenses([]); setCashSales(0); setExchangeRate(data.drawer.rate ? String(data.drawer.rate) : smoothies ? '1' : '');
+      const recovered = data.recoveredHandoff?.report ?? data.recoveredClose;
+      if (smoothies && recovered?.id) {
+        shiftSaved.current = true;
+        setShowApertura(false);
+        setSavedExit(data.recoveredHandoff ? 'handoff' : 'close');
+        void requestCutPrint(data.user.id, recovered.id);
+      } else setShowApertura(true);
+    }
+  }, [requestCutPrint, router, smoothies]);
   const { loading, error: loadError, reload: fetchData } = useResource(loadPOS, null, applyPOS);
 
   useEffect(() => {
@@ -423,9 +451,10 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
     if (items.length) { alert('Termina o vacía la orden actual antes de cerrar o entregar la caja.'); return; }
     const owner = draftOwner.current;
     try {
-      const summary = await loadShiftSummary(supabase, registerId);
+      const [summary, currentDrawer] = await Promise.all([loadShiftSummary(supabase, registerId), smoothies ? loadDrawerStatus(supabase) : null]);
       if (draftOwner.current !== owner || summary.status !== 'open') return;
       if (localStorage.getItem(expenseRequestKey(owner))) throw new Error('Hay un gasto sin confirmar. Compruébalo antes de agregar otro.');
+      if (currentDrawer) { setDrawer(currentDrawer); setExchangeRate(String(summary.exchange_rate)); }
       shiftSummary.current = summary; setExpenses(summary.expenses); setCashSales(summary.cash_sales);
       setCloseAction(action); setHandoffTarget(''); setCountConfirmed(false);
       setBreakdown(DENOMINATIONS.reduce((acc, den) => ({ ...acc, [den]: 0 }), {})); setDollarsInBox('');
@@ -497,18 +526,30 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
       let summary = await loadShiftSummary(supabase, register);
       if (draftOwner.current !== owner) return;
       let handoffConfirmed = false;
+      let recovered: ShiftReport | null = null;
       if (hasPendingClose(owner, action)) {
+        const retainCut = retainCutPrintIntent(smoothies, owner);
         // Use the original request when the first response was lost.
-        if (action === 'handoff') handoffConfirmed = !!await recoverDrawerRequest(supabase, localStorage, owner, 'handoff');
-        else await recoverShiftClose(supabase, localStorage, owner);
+        if (action === 'handoff') {
+          const existing = await recoverDrawerRequest(supabase, localStorage, owner, 'handoff', retainCut);
+          handoffConfirmed = Boolean(existing);
+          recovered = existing?.report ?? null;
+        } else recovered = await recoverShiftClose(supabase, localStorage, owner, retainCut);
         summary = await loadShiftSummary(supabase, register);
       }
       if (draftOwner.current !== owner) return;
       if (summary.status === 'closed') {
         finishClose(handoffConfirmed ? 'handoff' : 'close');
-        if (handoffConfirmed) await handleLogout();
+        if (smoothies && recovered?.id) void requestCutPrint(owner, recovered.id);
+        if (handoffConfirmed && !smoothies) await handleLogout();
       } else {
         shiftSummary.current = summary;
+        if (smoothies) {
+          const status = await loadDrawerStatus(supabase);
+          if (draftOwner.current !== owner) return;
+          setDrawer(status);
+          setExchangeRate(String(summary.exchange_rate));
+        }
         setExpenses(summary.expenses);
         setCashSales(summary.cash_sales);
         setCountConfirmed(false);
@@ -537,15 +578,21 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
     closingShift.current = true;
     setIsClosingShift(true);
     // Reserve the popup during the user click; do not print an unsaved close.
-    const printWindow = openPrintWindow();
+    const printWindow = smoothies ? null : openPrintWindow();
     try {
       if(!await confirmClosingPrints()){printWindow?.close();return;}
-      const report = closeAction === 'handoff' ? await beginDrawerHandoff(supabase, localStorage, owner, summary, countedCash, handoffTarget) : await closeShift(supabase, localStorage, owner, summary, countedCash);
+      const retainCut = retainCutPrintIntent(smoothies, owner);
+      const report = closeAction === 'handoff'
+        ? await beginDrawerHandoff(supabase, localStorage, owner, summary, countedCash, handoffTarget, retainCut)
+        : await closeShift(supabase, localStorage, owner, summary, countedCash, retainCut);
       if (draftOwner.current !== owner) { printWindow?.close(); return; }
       finishClose(closeAction);
-      try { if (printWindow) printZReport(printWindow, report); }
+      try {
+        if (smoothies) void requestCutPrint(owner, report.id);
+        else if (printWindow) printZReport(printWindow, report);
+      }
       catch { printWindow?.close(); alert('El corte se guardó, pero no se pudo abrir la impresión.'); }
-      if (closeAction === 'handoff') await handleLogout();
+      if (closeAction === 'handoff' && !smoothies) await handleLogout();
     } catch (error) {
       printWindow?.close();
       if (draftOwner.current !== owner || shiftSaved.current) return;
@@ -754,7 +801,7 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
     if (appearance === 'prototype' && !selected && step.exclusive) setCustomizationStep(Math.min(customizationStep + 1, lastStepIndex));
   };
 
-  const handleOpenCheckout = () => {
+  const handleOpenCheckout = async () => {
     for (const product of products) {
       const quantity = items.filter(i => i.product.id === product.id).reduce((sum,i) => sum+i.quantity,0);
       if (quantity && (!productAvailable(product) || (product.inventory?.mode === 'counted' && product.inventory.quantity !== null && quantity > product.inventory.quantity))) { alert(`Revisa las existencias de ${product.name}.`); return; }
@@ -769,6 +816,13 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
     if(phonePending||phoneBusy||phoneError){alert('Comprueba el pedido sin confirmar antes de continuar.');return;}
     if(phoneOrder){setShowPhoneContact(true);return;}
     if (!smoothies && !validPagerNumber(pagerNumber)) { alert('Elige un control del 1 al 30 antes de cobrar.'); return; }
+    if (smoothies) {
+      try {
+        const status = await loadDrawerStatus(supabase);
+        if (status.active?.id !== registerId) throw new Error('El turno cambió. Actualiza la caja.');
+        setDrawer(status);
+      } catch (error) { alert(errorMessage(error)); return; }
+    }
     setSelectedPhoneOrder(null);
     setPaymentMethod('Efectivo');
     setAmountReceivedMXN('');
@@ -852,10 +906,19 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
 
   // Reimprime por folio o recupera el último ticket.
   const reprintHistoricalTicket = async (ticketNum?: string) => {
+    const selector = ticketNum ? { ticketNumber: ticketNum.replace(/^0+(?=\d)/, '') } : {};
+    if (smoothies) {
+      try {
+        const message = await dispatchHistoricalReceipt(selector);
+        setTicketSearchTerm('');
+        alert(message);
+      } catch (error) { alert(errorMessage(error)); }
+      return;
+    }
     const target = openPrintWindow();
     if (!target) return;
     try {
-      await printHistoricalReceipt(target, ticketNum ? { ticketNumber: ticketNum.replace(/^0+(?=\d)/, '') } : {});
+      await printHistoricalReceipt(target, selector);
       setTicketSearchTerm('');
     } catch (error) { alert('Error: ' + errorMessage(error)); }
   };
@@ -887,12 +950,17 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
           const orderTotal = selectedPhoneOrder?.snapshot.total??getTotal(),orderItems=selectedPhoneOrder?.snapshot.items??items;
           if (!registerId || !orderItems.length || !Number.isFinite(orderTotal) || orderTotal <= 0 || isPaymentInsufficient) throw new Error('Revisa la orden, el turno y el importe recibido.');
           const cash = ['Efectivo','Mixto'].includes(paymentMethod);
-          if (cash && !smoothies && !Number.isInteger(parseAmount(amountReceivedUSD))) throw new Error('Recibe dólares enteros. El cambio se entrega en pesos.');
+          const tenderMXN = cash ? (smoothies ? parsePesoTender(amountReceivedMXN) : parseAmount(amountReceivedMXN)) : 0;
+          if (tenderMXN === null) throw new Error('Escribe un importe en pesos con hasta dos decimales.');
+          const tenderUSD = cash ? parseAmount(amountReceivedUSD) : 0;
+          if (cash && tenderUSD !== 0 && !acceptsUSD) throw new Error('Guarda el tipo de cambio antes de recibir dólares.');
+          if (cash && (!Number.isInteger(tenderUSD) || tenderUSD < 0)) throw new Error('Recibe dólares enteros. El cambio se entrega en pesos.');
           review = { startedAt: new Date().toISOString(), total: orderTotal, requestId: selectedPhoneOrder?crypto.randomUUID():binding!.requestId(),
             ...(clipEnabled && paymentMethod==='Tarjeta' ? {provider:'clip' as const} : {}),
             payload: checkoutPayload(orderItems, {
               register_id: registerId, expected_total: orderTotal, payment_method: paymentMethod.toLowerCase(),
-              tender_mxn: cash ? parseAmount(amountReceivedMXN) : 0, tender_usd: cash ? parseAmount(amountReceivedUSD) : 0,
+              tender_mxn: tenderMXN, tender_usd: tenderUSD,
+              ...(smoothies && tenderUSD > 0 ? { expected_exchange_rate: drawer!.rate! } : {}),
               customer_id: selectedPhoneOrder?selectedPhoneOrder.customer_id??null:customerId, order_type: selectedPhoneOrder?.snapshot.order_type??orderType, order_note: selectedPhoneOrder?.snapshot.order_note??orderNote, pager_number:selectedPhoneOrder||smoothies?null:pagerNumber,
               ...(selectedPhoneOrder?{phone_order_id:selectedPhoneOrder.id,phone_order_revision:selectedPhoneOrder.revision}:{}),
             }, !smoothies),
@@ -989,9 +1057,11 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
   }, {});
 
   // 🟢 LA MATEMÁTICA PROTEGIDA DEL CAMBIO
-  const totalReceivedCombinedMXN = receivedCashMXN(parseAmount(amountReceivedMXN),parseAmount(amountReceivedUSD),parseAmount(exchangeRate));
+  const checkoutRate = smoothies ? drawer?.rate ?? 0 : parseAmount(exchangeRate);
+  const checkoutMXN = smoothies ? parsePesoTender(amountReceivedMXN) : parseAmount(amountReceivedMXN);
+  const totalReceivedCombinedMXN = receivedCashMXN(checkoutMXN??0,parseAmount(amountReceivedUSD),checkoutRate);
   const checkoutTotal=selectedPhoneOrder?.snapshot.total??getTotal();
-  const isPaymentInsufficient = (paymentMethod === 'Efectivo' || paymentMethod === 'Mixto') && (totalReceivedCombinedMXN < checkoutTotal || (!smoothies && !Number.isInteger(parseAmount(amountReceivedUSD))));
+  const isPaymentInsufficient = (paymentMethod === 'Efectivo' || paymentMethod === 'Mixto') && (checkoutMXN === null || totalReceivedCombinedMXN < checkoutTotal || !Number.isInteger(parseAmount(amountReceivedUSD)));
 
   const catalogNotice = (catalogStale || catalogCheckError) && <div role="status" className="relative z-10 flex flex-wrap items-center gap-3 border-b border-amber-200 bg-amber-50 px-5 py-3 text-sm text-amber-950"><span>{catalogStale ? 'El menú cambió. Actualiza y revisa el pedido antes de cobrar.' : catalogCheckError} {(selectedFamily || selectedProduct || showCheckoutModal) && 'Cierra la ventana actual para actualizar.'}{checkoutReview && 'Primero resuelve la venta pendiente.'}</span><button type="button" className="rounded-xl border bg-white px-4 py-2 font-semibold disabled:opacity-50" disabled={loading || !!selectedFamily || !!selectedProduct || showCheckoutModal || !!checkoutReview || isProcessingCheckout || isClosingShift || savingExpense || openingShift} onClick={refreshCatalog}>Actualizar menú</button></div>;
   const printStatus = <PrintDispatch key={printCheckoutKey} checkoutKey={printCheckoutKey} latestOrderId={savedSale?.id??phonePrintId} />;
@@ -1013,8 +1083,8 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
       {showPhoneOrders&&<PhoneOrders client={supabase} disabled={isProcessingCheckout||isClosingShift||phoneBusy||!!phonePending||!!checkoutReview||!registerId} pending={!!phonePending} pendingError={phoneError} onRecover={()=>handlePhoneRequest(true)} onClose={()=>setShowPhoneOrders(false)} onPay={order=>void handlePayPhone(order)} onPrint={handlePrintPhone} onCancel={(order,reason,returns)=>handlePhoneRequest(false,{order,reason,returns})}/>}
 
       {/* MODAL: APERTURA DE TURNO */}
-      {drawerBlocked && drawer && <DrawerGate client={supabase} status={drawer} actor={drawerActor} isAdmin={isAdmin} reload={fetchData} logout={()=>void handleLogout()}/>}
-      {showApertura && !drawerBlocked && appearance==='workspace' && <WorkspaceOpening pesosOnly={smoothies} userName={userName} isAdmin={isAdmin} denominations={DENOMINATIONS} counts={breakdown} onCounts={setBreakdown}
+      {drawerBlocked && drawer && <DrawerGate client={supabase} status={drawer} actor={drawerActor} isAdmin={isAdmin} reload={fetchData} logout={()=>void handleLogout()} smoothies={smoothies}/>}
+      {showApertura && !drawerBlocked && appearance==='workspace' && <WorkspaceOpening pesosOnly={!acceptsUSD} userName={userName} isAdmin={isAdmin} denominations={DENOMINATIONS} counts={breakdown} onCounts={setBreakdown}
         rate={exchangeRate} onRate={setExchangeRate} dollars={dollarsInBox} onDollars={setDollarsInBox} total={calculateTotalCash()} busy={openingShift}
         disabled={loading||!!loadError} onOpen={()=>void handleStartShift()} onLogout={()=>void handleLogout()} />}
       {showApertura && !drawerBlocked && appearance!=='workspace' && (
@@ -1115,10 +1185,12 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
       {savedExit && <WorkspaceDialog title={savedExit === 'handoff' ? 'Entrega guardada' : 'Caja cerrada'} className="pos-shift-closed">
         <div className="workspace-dialog-content">
           <p>{savedExit === 'handoff' ? 'El siguiente cajero debe entrar y confirmar el efectivo recibido.' : 'El corte se guardó. Puedes abrir otro turno con tu cuenta.'}</p>
+          {savedCutPrint && <p role="status">{savedCutPrint.message}</p>}
           {preparingNextShift ? <p role="status">Consultando el estado de la caja…</p> : loadError && <p role="alert">{loadError}</p>}
           {logoutError && <p role="alert">No se pudo cerrar la sesión. Revisa la conexión y vuelve a intentar.</p>}
         </div>
         <footer>
+          {savedCutPrint?.canCheckAgain && <button type="button" onClick={() => void requestCutPrint(draftOwner.current, savedCutPrint.id)}>Comprobar impresión del corte</button>}
           <button type="button" disabled={signingOut || preparingNextShift} onClick={() => void handleLogout()}>{signingOut ? 'Cerrando sesión…' : logoutError ? 'Reintentar salir' : 'Cerrar sesión'}</button>
           {savedExit === 'close' && <button type="button" className="workspace-primary" disabled={signingOut || preparingNextShift}
             onClick={() => void handlePrepareNextShift()}>Abrir nuevo turno</button>}
@@ -1155,7 +1227,7 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
                 </div>
 
                 <div className="space-y-4">
-                   {!smoothies && <p className="text-[10px] text-slate-500 uppercase font-black tracking-widest">1 USD = <span className="text-white">{exchangeRate} MXN</span></p>}
+                   {acceptsUSD && <p className="text-[10px] text-slate-500 uppercase font-black tracking-widest">1 USD = <span className="text-white">{exchangeRate} MXN</span></p>}
                    <button onClick={handleLogout} disabled={savingExpense || isClosingShift} className="flex items-center gap-2 text-red-400 font-bold hover:text-red-300 transition-colors text-sm">
                      <LogOut size={18}/> Salir y dejar mi turno abierto
                    </button>
@@ -1227,7 +1299,7 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
 
                 {/* TOTALES */}
                 <div className="p-4 bg-[#f5f5f7] rounded-[24px] border border-slate-100 mb-5 mt-auto">
-                   {!smoothies && <div className="flex justify-between items-center mb-3">
+                   {acceptsUSD && <div className="flex justify-between items-center mb-3">
                       <span className="text-[11px] font-bold text-slate-500 uppercase tracking-widest">Dólares en caja</span>
                       <div className="relative w-32">
                         <DollarSign className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 w-4 h-4" />
@@ -1571,8 +1643,8 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
       </div>
 
       </>}
-      {showCheckoutModal&&(appearance!=='owner'||selectedPhoneOrder)&&<PaymentView total={checkoutTotal} method={paymentMethod} mxn={amountReceivedMXN} usd={amountReceivedUSD} exchangeRate={parseAmount(exchangeRate)}
-        pagerNumber={selectedPhoneOrder?null:pagerNumber} onPagerNumber={selectedPhoneOrder||smoothies?undefined:setPagerNumber} smoothies={smoothies} clipEnabled={clipEnabled} phoneOrderLabel={selectedPhoneOrder?`Pedido por teléfono #${selectedPhoneOrder.folio} · ${selectedPhoneOrder.contact_name}`:undefined}
+      {showCheckoutModal&&(appearance!=='owner'||selectedPhoneOrder)&&<PaymentView total={checkoutTotal} method={paymentMethod} mxn={amountReceivedMXN} usd={amountReceivedUSD} exchangeRate={checkoutRate} isAdmin={isAdmin}
+        pagerNumber={selectedPhoneOrder?null:pagerNumber} onPagerNumber={selectedPhoneOrder||smoothies?undefined:setPagerNumber} smoothies={smoothies} acceptsUSD={acceptsUSD} clipEnabled={clipEnabled} phoneOrderLabel={selectedPhoneOrder?`Pedido por teléfono #${selectedPhoneOrder.folio} · ${selectedPhoneOrder.contact_name}`:undefined}
         orderType={selectedPhoneOrder?.snapshot.order_type??orderType} note={selectedPhoneOrder?.snapshot.order_note??orderNote} busy={isProcessingCheckout} insufficient={isPaymentInsufficient} onMethod={method=>{if(method===paymentMethod)return;setPaymentMethod(method);setAmountReceivedMXN('');setAmountReceivedUSD('');}}
         onMXN={setAmountReceivedMXN} onUSD={setAmountReceivedUSD} onOrderType={selectedPhoneOrder?()=>{}:setOrderType} onNote={selectedPhoneOrder?()=>{}:setOrderNote} onConfirm={()=>void processCheckout()} onClose={()=>{setShowCheckoutModal(false);setSelectedPhoneOrder(null);}}/>}
       {(selectedFamily || (appearance === 'workspace' && selectedProduct)) && <WorkspaceCustomization

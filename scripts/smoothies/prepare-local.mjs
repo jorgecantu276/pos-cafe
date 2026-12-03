@@ -1,17 +1,18 @@
 import assert from 'node:assert/strict';
-import { createHash, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { readFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { Client } from 'pg';
 import { createClient } from '@supabase/supabase-js';
 import { baselineStatements } from '../staging/safety.mjs';
+import { databaseMigrationPlan } from './database-contract.mjs';
 
 const root = path.resolve(import.meta.dirname, '../..');
 const brand = 'pos-smoothies-local-v1';
 const lock = 810192417;
 const upgrades = ['202611140024_smoothies_import.sql', '202611140025_smoothies_weekly_special.sql',
   '202611140026_smoothies_recipe_book.sql', '202611140027_smoothies_counter.sql', '202611140028_smoothies_first_shift.sql',
-  '202611140029_smoothies_setup.sql'];
+  '202611140029_smoothies_setup.sql', '202612020030_smoothies_editable_rate.sql'];
 
 export function localTarget(value, protocol, port) {
   const url = new URL(value);
@@ -33,13 +34,10 @@ export async function prepareLocal({ api, database, anon, service, password, api
   const localFolder = path.join(root, 'supabase/smoothies');
   const files = [...(await readdir(folder)).filter(name => /^\d{12}_[a-z_]+\.sql$/.test(name)), ...upgrades].sort();
   assert.ok(files.includes('202611050023_alternative_milk_choice.sql'));
-  const migrations = await Promise.all(files.map(async name => {
-    const sql = await readFile(path.join(upgrades.includes(name) ? localFolder : folder, name), 'utf8');
-    // Keep the baseline and all migrations in one outer transaction.
-    return sql.replace(/^begin;\s*$/mi, '').replace(/^commit;\s*$/mi, '');
-  }));
-  const fingerprintFor = (names, sql) => createHash('sha256').update(JSON.stringify([snapshot, names, sql])).digest('hex');
-  const fingerprint = fingerprintFor(files, migrations);
+  const sources = await Promise.all(files.map(name =>
+    readFile(path.join(upgrades.includes(name) ? localFolder : folder, name), 'utf8')));
+  // Transaction wrappers are stripped before applying migrations in one outer transaction.
+  const { migrations, fingerprint, nextMigration } = databaseMigrationPlan(snapshot, files, sources, upgrades);
   const db = new Client({ connectionString: database, connectionTimeoutMillis: 5000 });
   const auth = { persistSession: false, autoRefreshToken: false };
   const privileged = createClient(apiUrl.origin, service, { auth });
@@ -58,12 +56,9 @@ export async function prepareLocal({ api, database, anon, service, password, api
       assert.equal(identities.length, 1);
       assert.equal(identities[0].name, brand);
       assert.equal(identities[0].ready, true);
-      if (identities[0].contract !== fingerprint) {
-        const first = files.findIndex((name, index) => upgrades.includes(name)
-          && files.slice(index).every(file => upgrades.includes(file))
-          && identities[0].contract === fingerprintFor(files.slice(0, index), migrations.slice(0, index)));
-        assert.ok(first >= 0,
-          'El esquema local requiere una actualización explícita.');
+      const first = nextMigration(identities[0].contract);
+      assert.ok(first >= 0, 'El esquema local requiere una actualización explícita.');
+      if (first < files.length) {
         await db.query('begin');
         try {
           for (const sql of migrations.slice(first)) await db.query(sql);
@@ -78,7 +73,7 @@ export async function prepareLocal({ api, database, anon, service, password, api
     }
     let users;
     if (!marker) {
-      if (!restoreOnly) assert.ok(password?.length >= 12, 'Indica una contraseña de al menos 12 caracteres para la primera instalación.');
+      if (!restoreOnly) assert.ok(password?.length >= 6, 'Indica una contraseña de al menos 6 caracteres para la primera instalación.');
       assert.ok(!profile && !orders && !legacy && storage, 'Se necesita un Supabase local nuevo con Storage activo.');
       const [{ empty }] = (await db.query("select not exists (select from pg_tables where schemaname='public') as empty")).rows;
       assert.equal(empty, true, 'La base ya contiene datos. Usa una instancia dedicada a smoothies.');
