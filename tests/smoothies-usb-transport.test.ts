@@ -1,10 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { bluetoothReceiptBytes, printConfig } from '../lib/windows-print-server';
 
 const target = {
@@ -38,6 +39,63 @@ test('an explicit wired receipt configuration validates the queue, driver and US
   assert.equal(printConfig({ ...env, POS_PRINT_SMOOTHIES_RECEIPT_PORT: 'COM4' }).queues.customer, 'COM4');
   assert.equal(printConfig({ ...env, POS_PRINT_MODE: 'mock' }).smoothiesUsb, undefined);
 });
+
+test('the USB adapter starts Windows PowerShell with inbox modules even from a contaminated Node process',
+  { skip: process.platform !== 'win32', timeout: 30_000 }, t => {
+    const directory = mkdtempSync(path.join(tmpdir(), 'smoothies-usb-module-path-'));
+    t.after(() => rmSync(directory, { recursive: true, force: true }));
+    const poison = path.join(directory, 'other-powershell-modules');
+    const securityModule = path.join(poison, 'Microsoft.PowerShell.Security');
+    mkdirSync(securityModule, { recursive: true });
+    writeFileSync(path.join(securityModule, 'Microsoft.PowerShell.Security.psm1'),
+      'function Get-AuthenticodeSignature { throw "Unexpected inherited module" }\nExport-ModuleMember Get-AuthenticodeSignature\n');
+
+    const scripts = path.join(directory, 'scripts', 'smoothies');
+    mkdirSync(scripts, { recursive: true });
+    // Exercise the regular adapter spawn, but stop before the protocol can send PRINT.
+    writeFileSync(path.join(scripts, 'Print-UsbReceipt.ps1'), String.raw`
+$ErrorActionPreference = 'Stop'
+$job = [Console]::ReadLine() | ConvertFrom-Json
+if ($env:POS_TEST_USB_FIXTURE_TAG -cne 'only-a-fixture' -or $job.port -cne 'USB001' -or
+    ($env:PSModulePath -split ';') -contains $env:POS_TEST_USB_POISON) {
+    throw 'The USB child did not receive the isolated test environment'
+}
+$signature = Get-AuthenticodeSignature -LiteralPath (Join-Path ([Environment]::SystemDirectory) 'usbmon.dll')
+if ($signature.Status -ne 'Valid' -or $signature.IsOSBinary -ne $true) {
+    throw 'The Windows inbox signature check failed'
+}
+[Console]::WriteLine('{"state":"ready"}')
+if ([Console]::ReadLine() -eq 'PRINT') { throw 'The preparation fixture must not print' }
+`);
+    const inboxModules = path.join(process.env.SystemRoot!, 'System32/WindowsPowerShell/v1.0/Modules');
+    const inherited = [poison, inboxModules].join(path.delimiter);
+    const envWithoutModulePath = { ...process.env };
+    for (const key of Object.keys(envWithoutModulePath)) {
+      if (key.toLowerCase() === 'psmodulepath') delete envWithoutModulePath[key];
+    }
+    const loader = pathToFileURL(createRequire(import.meta.url).resolve('tsx')).href;
+    const child = spawnSync(process.execPath, ['--import', loader, '--input-type=module', '-e', `
+      import assert from 'node:assert/strict';
+      import { printerAdapter } from ${JSON.stringify(new URL('../lib/windows-print-server.ts', import.meta.url).href)};
+      const target = ${JSON.stringify(target)};
+      const config = { mode: 'windows', directory: process.cwd(), queues: { customer: target.queue, barista: 'fixture' },
+        baristaStock: null, smoothiesUsb: target };
+      const job = { audience: 'customer', queue: target.queue, ticket: 'fixture' };
+      const prepared = await printerAdapter(config).prepare(job, { title: 'Synthetic receipt', sections: [['fixture']], testOnly: true });
+      try {
+        assert.equal(process.env.PSModulePath, ${JSON.stringify(inherited)});
+        console.log('inbox USB helper ready without printing');
+      } finally { prepared.dispose(); }
+    `], {
+      cwd: directory,
+      env: { ...envWithoutModulePath, PsMoDuLePaTh: inherited, POS_TEST_USB_FIXTURE_TAG: 'only-a-fixture',
+        POS_TEST_USB_POISON: poison },
+      encoding: 'utf8', windowsHide: true, timeout: 20_000,
+    });
+    assert.ifError(child.error);
+    assert.equal(child.status, 0, child.stderr);
+    assert.equal(child.stdout.trim(), 'inbox USB helper ready without printing');
+  });
 
 const fixture = String.raw`
 param([string]$HelperPath)

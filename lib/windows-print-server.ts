@@ -165,8 +165,17 @@ async function windowsPrepare(job: SalePrintJob, document: SalePrintDocument, co
     input = windowsPrintInput(job, document, config);
   }
   const policy = config.smoothiesUsb ? ['-ExecutionPolicy', 'RemoteSigned'] : [];
+  let env: NodeJS.ProcessEnv | undefined;
+  if (config.smoothiesUsb) {
+    // A launcher started through PowerShell 7 can leave its module paths in Node's environment.
+    env = { ...process.env };
+    for (const key of Object.keys(env)) {
+      if (key.toLowerCase() === 'psmodulepath') delete env[key];
+    }
+    env.PSModulePath = path.join(path.dirname(executable), 'Modules');
+  }
   const child = spawn(executable, ['-NoLogo', '-NoProfile', '-NonInteractive', ...policy, '-File', path.join(process.cwd(), helper)],
-    { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env });
   let readyResolve!: () => void, readyReject!: (error: Error) => void;
   let doneResolve!: () => void, doneReject!: (error: Error) => void;
   const ready = new Promise<void>((resolve, reject) => { readyResolve = resolve; readyReject = reject; });
