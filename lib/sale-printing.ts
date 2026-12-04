@@ -29,7 +29,10 @@ export interface SalePrintDocument {
   issuerComplete?: boolean; testOnly?: boolean;
   nonFiscal?: boolean;
   receiptLayout?: 'lumma-fresh-v1';
+  receiptGraphic?: { version: 1; kind: 'sale' | 'cut'; amounts: ReceiptGraphicAmount[] };
 }
+
+export interface ReceiptGraphicAmount { line: number; count: 1 | 2; label: string; amount: string }
 
 export function canReprintCustomerReceipt(document: SalePrintDocument | null | undefined, profileId: string): document is SalePrintDocument {
   return Boolean(document && !document.testOnly && !document.kind && Array.isArray(document.sections)
@@ -60,11 +63,13 @@ function smoothiesReceiptAmount(label: string, amount: string, columns: number):
 
 function lummaFreshReceipt(order: SavedOrder, ticket: string, testOnly: boolean): SalePrintDocument {
   const lines: string[] = [], styles: PrintLineStyle[] = [];
+  const amounts: ReceiptGraphicAmount[] = [];
   const add = (line: string, style: PrintLineStyle = 'mono') => { lines.push(line); styles.push(style); };
   const addAmount = (label: string, amount: string, style: PrintLineStyle = 'mono') => {
     const itemized = style === 'drink' || style === 'modifier';
-    smoothiesReceiptAmount(label, amount, itemized ? smoothiesItemColumns : smoothiesReceiptColumns)
-      .forEach(line => add(line, style));
+    const rows = smoothiesReceiptAmount(label, amount, itemized ? smoothiesItemColumns : smoothiesReceiptColumns);
+    amounts.push({ line: lines.length, count: rows.length === 1 ? 1 : 2, label, amount });
+    rows.forEach(line => add(line, style));
   };
   add('Lumma Fresh', 'brand');
   add('');
@@ -110,14 +115,17 @@ function lummaFreshReceipt(order: SavedOrder, ticket: string, testOnly: boolean)
   const payment = order.payment_method.toLowerCase();
   if (payment !== 'efectivo') add(`Pago: ${text(order.payment_method)}`);
   if (payment === 'efectivo' || payment === 'mixto') {
-    add(`Recibido ${money(receivedCashMXN(order.tender_mxn, order.tender_usd, order.exchange_rate))}`);
+    const received = money(receivedCashMXN(order.tender_mxn, order.tender_usd, order.exchange_rate));
+    amounts.push({ line: lines.length, count: 1, label: 'Recibido', amount: received });
+    add(`Recibido ${received}`);
     addAmount('Cambio', money(order.change_mxn), 'heading');
   }
   add('');
   add('Prol. 1 154, Aurora,', 'footer');
   add('87370 Heroica Matamoros, Tamps.', 'footer');
   return { title: `Ticket #${ticket} CLIENTE`, sections: [lines], styles: [styles],
-    receiptLayout: 'lumma-fresh-v1', nonFiscal: true, issuerComplete: false, testOnly };
+    receiptLayout: 'lumma-fresh-v1', receiptGraphic: { version: 1, kind: 'sale', amounts },
+    nonFiscal: true, issuerComplete: false, testOnly };
 }
 
 export function customerSaleDocument(order: SavedOrder, options: ReceiptOptions = {},

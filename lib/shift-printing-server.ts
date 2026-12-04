@@ -3,7 +3,7 @@ import { posProfile } from './pos-profile';
 import { requireLocalPrintRequest } from './print-dispatch-server';
 import { PrintCopyPending, type PrintJournal, type PrintRecoveryAction } from './print-journal-server';
 import { withDeadline } from './request-deadline';
-import { smoothiesReceiptColumns, type PrintLineStyle, type SalePrintDocument } from './sale-printing';
+import { smoothiesReceiptColumns, type PrintLineStyle, type ReceiptGraphicAmount, type SalePrintDocument } from './sale-printing';
 import type { SavedShift } from './shift-printing';
 import { AccessError, isAuthUnavailable } from './user-management';
 import type { PrintConfig } from './windows-print-server';
@@ -24,10 +24,13 @@ const isAmount = (value: unknown) => (typeof value === 'number' || (typeof value
 
 function shiftDocument(report: StoredShift, ticket: string, reprint: boolean): SalePrintDocument {
   const lines: string[] = [], styles: PrintLineStyle[] = [];
+  const formattedAmounts: ReceiptGraphicAmount[] = [];
   const add = (line: string, style: PrintLineStyle = 'mono') => { lines.push(line); styles.push(style); };
   const addAmount = (name: string, value: string | number, style: PrintLineStyle = 'mono') => {
     const amount = money(value);
-    if (name.length + amount.length + 2 > smoothiesReceiptColumns) {
+    const split = name.length + amount.length + 2 > smoothiesReceiptColumns;
+    formattedAmounts.push({ line: lines.length, count: split ? 2 : 1, label: name, amount });
+    if (split) {
       add(name, style);
       add(amount.padStart(smoothiesReceiptColumns), style);
     } else {
@@ -73,7 +76,8 @@ function shiftDocument(report: StoredShift, ticket: string, reprint: boolean): S
   add('________________________', 'footer');
   add('Documento de control interno.', 'footer');
   return { title: reprint ? `Reimpresión de corte Z #${ticket}` : `Corte Z #${ticket}`,
-    sections: [lines], styles: [styles], receiptLayout: 'lumma-fresh-v1', nonFiscal: true };
+    sections: [lines], styles: [styles], receiptLayout: 'lumma-fresh-v1',
+    receiptGraphic: { version: 1, kind: 'cut', amounts: formattedAmounts }, nonFiscal: true };
 }
 
 export async function handleShiftPrintRequest(request: Request, client: SupabaseClient, journal: PrintJournal, config: PrintConfig,

@@ -4,6 +4,7 @@ import { appendFileSync, closeSync, fsyncSync, openSync, readFileSync } from 'no
 import path from 'node:path';
 import machine from '../config/cafe-printers.json';
 import type { PrintAdapter, PreparedPrint } from './print-journal-server';
+import { renderLummaReceipt } from './lumma-receipt-raster';
 import { printDocumentProfile, smoothiesItemColumns, smoothiesReceiptColumns, type PrintQueues, type SalePrintDocument, type SalePrintJob } from './sale-printing';
 
 interface SmoothiesUsbReceipt {
@@ -153,7 +154,10 @@ async function windowsPrepare(job: SalePrintJob, document: SalePrintDocument, co
   let input: object;
   if (config.smoothiesUsb) {
     helper = 'scripts/smoothies/Print-UsbReceipt.ps1';
-    input = { ...config.smoothiesUsb, title: `Lumma Fresh #${job.ticket}`, bytes: bluetoothReceiptBytes(document).toString('base64') };
+    const graphic = document.receiptGraphic ? await renderLummaReceipt(executable, document) : undefined;
+    if (graphic === null) console.warn('La extensión del comprobante supera el formato gráfico de Lumma Fresh. Se conserva el ticket completo en texto.');
+    const bytes = graphic ?? bluetoothReceiptBytes(document);
+    input = { ...config.smoothiesUsb, title: `Lumma Fresh #${job.ticket}`, bytes: bytes.toString('base64') };
   } else if (config.smoothiesReceiptPort) {
     helper = 'scripts/smoothies/Print-BluetoothReceipt.ps1';
     input = { port: config.smoothiesReceiptPort, bytes: bluetoothReceiptBytes(document).toString('base64') };

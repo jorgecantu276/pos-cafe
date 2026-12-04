@@ -96,6 +96,57 @@ for (const target of [missingUsbPrinter, { ...missingUsbPrinter, port: 'COM4' }]
     'The extracted helper must refuse before ready without receiving any dispatch permission.');
 }
 console.log('PASS: exact ZIP USB helper rejects an absent synthetic USB printer and a serial port before ready.');
+const receiptRenderer = path.join(bundledScripts, 'Render-LummaReceipt.ps1');
+const graphicSale = {
+  kind: 'sale', headings: [], testOnly: true,
+  rows: [['brand', 'Lumma Fresh'], ['receipt-heading', 'TICKET DE VENTA'], ['separator', ''],
+    ['mono', 'Folio 0001 · 03/12/2026'], ['drink', '1 × Smoothie de Plátano 16 oz', '$110.00'],
+    ['modifier', 'Leche de almendras', '+$22.00'], ['modifier', 'Proteína de chocolate', '+$35.00'],
+    ['separator', ''], ['receipt-total', 'TOTAL', '$167.00 MXN'], ['mono', 'Recibido', '$180.00 MXN'], ['heading', 'Cambio', '$13.00 MXN'],
+    ['footer', 'Prol. 1 154, Aurora,'], ['footer', '87370 Heroica Matamoros, Tamps.']]
+    .map(([style, text, amount = '']) => ({ style, text, amount })),
+};
+const graphicCut = {
+  kind: 'cut', headings: [], testOnly: true,
+  rows: [['brand', 'Lumma Fresh'], ['receipt-heading', 'CORTE DE CAJA (Z)'], ['separator', ''],
+    ['mono', 'Folio: A2000000'], ['mono', 'Cajero: Caja de prueba'], ['mono', 'Apertura: 03/12/26, 9:00 a.m.'],
+    ['mono', 'Cierre: 03/12/26, 5:00 p.m.'], ['separator', ''], ['heading', 'MOVIMIENTOS DEL TURNO'],
+    ['heading', 'Ventas totales', '$3280.00 MXN'], ['mono', 'Fondo inicial', '$500.00 MXN'],
+    ['mono', 'Ventas en efectivo', '$2460.00 MXN'], ['mono', 'Retiros / gastos', '-$120.00 MXN'],
+    ['mono', '  Vasos y tapas', '$85.00 MXN'], ['mono', '  Hielo', '$35.00 MXN'], ['separator', ''],
+    ['heading', 'ARQUEO DE EFECTIVO'], ['mono', 'Efectivo esperado', '$2840.00 MXN'],
+    ['heading', 'Efectivo contado', '$2830.00 MXN'], ['receipt-total', 'DIFERENCIA', '-$10.00 MXN'],
+    ['mono', 'Faltante de caja'], ['separator', ''], ['footer', 'Firma del cajero / responsable'],
+    ['footer', '________________________'], ['footer', 'Documento de control interno.']]
+    .map(([style, text, amount = '']) => ({ style, text, amount })),
+};
+const renderPacket = document => spawnSync(powershell,
+  ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned', '-File', receiptRenderer],
+  { windowsHide: true, encoding: 'utf8', timeout: 12_000, input: JSON.stringify(document) + '\n' });
+for (const document of [graphicSale, graphicCut]) {
+  const raster = renderPacket(document);
+  assert.ifError(raster.error);
+  assert.equal(raster.status, 0, `The extracted Windows renderer and fonts must support ${document.kind} graphics.`);
+  const packet = Buffer.from(raster.stdout.trim(), 'base64');
+  assert.deepEqual([...packet.subarray(0, 2)], [27, 64]);
+  let cursor = 2, rasterRows = 0, rasterHasInk = false;
+  while (cursor + 8 <= packet.length && packet.readUInt32BE(cursor) === 0x1d763000) {
+    assert.equal(packet.readUInt16LE(cursor + 4), 48, 'The exact bundle must draw 384-dot paper width.');
+    const rows = packet.readUInt16LE(cursor + 6);
+    assert.ok(rows > 0 && rows <= 96);
+    rasterRows += rows;
+    rasterHasInk ||= packet.subarray(cursor + 8, cursor + 8 + rows * 48).some(byte => byte > 0);
+    cursor += 8 + rows * 48;
+  }
+  assert.equal(rasterRows, document.kind === 'sale' ? 782 : 892);
+  assert.ok(rasterHasInk);
+  assert.deepEqual([...packet.subarray(cursor)], [10, 10, 10, 10, 10]);
+}
+const unrenderable = renderPacket({ ...graphicSale, kind: 'invalid' });
+assert.ifError(unrenderable.error);
+assert.equal(unrenderable.status, 1);
+assert.equal(unrenderable.stdout.trim(), '', 'An invalid graphic must emit no receipt bytes.');
+console.log('PASS: the exact ZIP compiles the Windows renderer and emits synthetic 384-dot sale and cash-cut documents without accessing a printer.');
 const install = () => execFileSync(powershell, [...ps, path.join(packageRoot, 'app/scripts/smoothies/Install-Smoothies.ps1'),
   '-DataDirectory', fixture, '-NoShortcuts', '-Offline'], { env, windowsHide: true, stdio: 'inherit' });
 const base = 'http://127.0.0.1:3180';
@@ -246,7 +297,7 @@ try {
     sourceCommit: release.sourceCommit, familyRelease: release.familyRelease, packageId: release.id,
     next: next.version, node: process.versions.node, zipSha256: createHash('sha256').update(await readFile(zipFile)).digest('hex'), filesSha256,
     checks: ['zip-build-equality', 'complete-file-index', 'exact-zip-install', 'bundled-local-name-publisher',
-      'wired-usb-helper-refuses-unknown',
+      'wired-usb-helper-refuses-unknown', 'bundled-raster-receipt', 'bundled-raster-cash-cut',
       ...(lan ? ['named-https-with-ip-fallback'] : []), 'private-config', 'launch-reuse', 'browser-offline', 'json-import',
       'opening-counts', 'photos', 'private-recipes', 'extra-scope', 'weekly-special', 'cash-sale',
       'peso-change-before-payment', 'login-profile-retry', 'saved-sale-detail', 'stored-nonfiscal-reprint', 'saved-cut-pc-print',

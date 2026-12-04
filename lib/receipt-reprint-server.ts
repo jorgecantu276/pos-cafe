@@ -28,6 +28,8 @@ function legacyReceipt(sale: { id: string; ticket_number: number; total: number;
       category: '', note: item.notes || '',
     } })) };
   const document = customerSaleDocument(order, options, profile);
+  // Historical records can omit cash values. Preserve their existing text-only copy.
+  delete document.receiptGraphic;
   const receivedUnknown = sale.tender_mxn == null || (Number(sale.tender_usd) > 0 && sale.exchange_rate == null);
   document.sections[0] = document.sections[0].map(line => {
     if (receivedUnknown && line.startsWith('Recibido MXN:')) return 'Recibido MXN: no registrado';

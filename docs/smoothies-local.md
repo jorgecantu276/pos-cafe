@@ -89,4 +89,11 @@ solo la cola USB. Comprueba en papel un ticket y un corte desde el POS antes de
 aceptar la instalación. Si cambia el puerto o el dispositivo, verifica la
 identidad antes de volver a configurar o recuperar copias pendientes.
 
+Las ventas y los cortes nuevos usan el diseño gráfico de Lumma Fresh en 384
+puntos. La PC prepara el diseño con las fuentes de Windows antes de abrir la
+cola. Si faltan archivos o fuentes, el comprobante queda pendiente para
+revisar. Si un comprobante válido rebasa el tamaño gráfico, la PC conserva su
+contenido completo en formato de texto y registra el motivo. Los comprobantes
+anteriores conservan su formato guardado.
+
 Desde Safari, cobra una venta de prueba y comprueba el folio en papel. **Impresión → Ticket del cliente** muestra el estado del envío. Si el estado indica que la salida está por comprobar, revisa el papel antes de solicitar otra copia.
