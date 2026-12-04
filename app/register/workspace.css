@@ -322,8 +322,6 @@
 .workspace-checkout-main.has-cash .workspace-payment-methods button{padding-inline:5px;font-size:13px}
 .workspace-cash-fields>label{margin-bottom:12px}
 .workspace-cash-fields>button{width:100%;margin-bottom:12px;background:#edf5ff;border-color:#e5efff;color:#0069dd;font-size:15px}
-.smoothie-cash-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
-.smoothie-cash-actions>button{min-width:0;background:#edf5ff;border-color:#e5efff;color:#0069dd;font-size:15px}
 .workspace-cash-fields .workspace-caption{margin:6px 0 10px}
 .workspace-checkout-keypad{min-width:0}
 .workspace-checkout-main:not(.has-cash) .workspace-checkout-keypad{margin-top:10px}

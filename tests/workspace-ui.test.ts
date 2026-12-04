@@ -279,13 +279,22 @@ test('Smoothies offers two cash choices and can complete exact peso and mixed pa
 for(const smoothies of [false,true]) test(`${smoothies?'Smoothies':'Café'} accepts whole USD and gives peso change without increasing the sale total`,async()=>{
   let paid:unknown;
   function Checkout(){
+    const [method,setMethod]=useState(smoothies?'Efectivo':'Mixto');
     const [mxn,onMXN]=useState(''),[usd,onUSD]=useState('');
-    return createElement(WorkspaceCheckout,{total:130,exchangeRate:16,method:'Mixto',mxn,usd,orderType:'En Local',note:'',busy:false,
-      insufficient:Number(mxn)+Number(usd)*16<130,smoothies,acceptsUSD:true,pagerNumber:smoothies?null:1,onMethod:()=>{},onMXN,onUSD,onOrderType:()=>{},onNote:()=>{},onClose:()=>{},
+    return createElement(WorkspaceCheckout,{total:130,exchangeRate:16,method,mxn,usd,orderType:'En Local',note:'',busy:false,
+      insufficient:Number(mxn)+Number(usd)*16<130,smoothies,acceptsUSD:true,pagerNumber:smoothies?null:1,onMethod:setMethod,onMXN,onUSD,onOrderType:()=>{},onNote:()=>{},onClose:()=>{},
       onConfirm:()=>{paid={mxn,usd};}});
   }
   await render(async(screen,click)=>{
-    await click('Recibir $9 USD');
+    if (smoothies) {
+      await click('USD y MXN');
+      assert.equal([...screen.querySelectorAll('button')].some(button=>/^Recibir .* USD$/.test(button.textContent ?? '')),false);
+      assert.equal(screen.querySelector('.workspace-checkout-usd b')?.textContent,'$9');
+      await click('9');
+    } else {
+      await click('Recibir $9 USD');
+    }
+    assert.equal(screen.querySelector<HTMLInputElement>('[aria-label="Recibido MXN"]')?.value,'');
     assert.equal((screen.querySelector('[aria-label="Recibido USD"]') as HTMLInputElement).value,'9');
     assert.equal(screen.querySelector('.workspace-change')?.textContent,smoothies?'Cambio MXN$14.00':'Cambio$14.00');
     assert.equal(screen.querySelector('footer .workspace-change'), screen.querySelector('.workspace-change'));

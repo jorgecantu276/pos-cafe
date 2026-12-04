@@ -352,8 +352,8 @@ export function WorkspaceCheckout(p: CheckoutProps) {
     {p.smoothies && cash && (!acceptsUSD || p.method === 'Mixto') && <p className="workspace-caption">{acceptsUSD ? `1 USD = ${p.exchangeRate} MXN` : p.isAdmin ? <a href="/admin/caja">Guardar el tipo de cambio para recibir USD</a> : 'Pide a administración que configure el tipo de cambio para recibir USD.'}</p>}
     {cash && <div className="workspace-cash-fields"><label>Recibido MXN<input aria-label="Recibido MXN" inputMode="decimal" disabled={p.busy} value={p.mxn} onFocus={() => setCurrency('MXN')} onChange={event => p.onMXN(event.target.value)} /></label>
       {acceptsUSD && mixed && <label>Recibido USD<input aria-label="Recibido USD" inputMode="numeric" disabled={p.busy} value={p.usd} onFocus={() => setCurrency('USD')} onChange={event => { if (/^\d{0,8}$/.test(event.target.value)) p.onUSD(event.target.value); }} /></label>}
-      {p.method === 'Efectivo' && exactButton}
-      {acceptsUSD && mixed && (p.smoothies ? <div className="smoothie-cash-actions">{exactButton}{wholeDollarsButton}</div> : wholeDollarsButton)}
+      {(p.method === 'Efectivo' || (p.smoothies && acceptsUSD && mixed)) && exactButton}
+      {!p.smoothies && acceptsUSD && mixed && wholeDollarsButton}
       {p.smoothies && p.method === 'Efectivo' && !!bills.length && <div className="smoothie-bills" role="group" aria-label="Billetes recibidos">{bills.map(bill => <button type="button" key={bill} disabled={p.busy} aria-pressed={received === bill} onClick={() => p.onMXN(String(bill))}>${bill}</button>)}</div>}
     </div>}
     {!validMXN && <p role="status">Escribe un importe en pesos con hasta dos decimales.</p>}

@@ -338,11 +338,11 @@ try {
     await changePreview.getByText('$10.50', { exact: true }).waitFor();
     assert.deepEqual(await payment.locator('.workspace-payment-methods button').allTextContents(), ['MXN', 'USD y MXN', 'Tarjeta']);
     await payment.getByRole('button', { name: 'USD y MXN', exact: true }).click();
+    assert.equal(await payment.getByRole('button', { name: /^Recibir .* USD$/ }).count(), 0);
+    await payment.locator('.workspace-checkout-usd').getByText('$5', { exact: true }).waitFor();
     await page.getByLabel('Recibido USD').fill('5');
     assert.equal(await page.getByLabel('Recibido MXN').inputValue(), '');
     await changePreview.getByText('$10.50', { exact: true }).waitFor();
-    await page.getByRole('button', { name: 'Recibir $5 USD', exact: true }).click();
-    assert.equal(await page.getByLabel('Recibido MXN').inputValue(), '');
     assert.equal(await page.getByLabel('Recibido USD').inputValue(), '5');
     await page.getByLabel('Recibido USD').fill('3');
     await payment.getByRole('button', { name: 'Importe exacto', exact: true }).click();
