@@ -108,11 +108,21 @@ function Get-AuthenticodeSignature($LiteralPath) {
     [pscustomobject]@{ Status = 'Valid'; IsOSBinary = ($env:POS_TEST_USB_SCENARIO -ne 'dynamic-non-os-signature') }
 }
 function Get-ItemProperty($LiteralPath, $Name) {
+    if ($LiteralPath -ceq 'HKLM:\SYSTEM\CurrentControlSet\Control\Print\Monitors\Dynamic Print Monitor' -and $Name -ceq 'Driver') {
+        [IO.File]::AppendAllText($env:POS_TEST_USB_SPOOL_LOG, ('checked-explicit-dynamic-library' + [char]10))
+        return [pscustomobject]@{ Driver = 'vendor.dll' }
+    }
     if ($LiteralPath -cne 'HKLM:\SYSTEM\CurrentControlSet\Control\Print\Monitors\USB Monitor' -or $Name -cne 'Driver') {
         throw 'Unexpected print monitor registration'
     }
     [IO.File]::AppendAllText($env:POS_TEST_USB_SPOOL_LOG, ('checked-dynamic-library' + [char]10))
     [pscustomobject]@{ Driver = $(if ($env:POS_TEST_USB_SCENARIO -eq 'dynamic-other-library') { 'vendor.dll' } else { 'usbmon.dll' }) }
+}
+function Test-Path($LiteralPath) {
+    if ($LiteralPath -cne 'HKLM:\SYSTEM\CurrentControlSet\Control\Print\Monitors\Dynamic Print Monitor') {
+        throw 'Unexpected check for a competing monitor'
+    }
+    return $env:POS_TEST_USB_SCENARIO -eq 'dynamic-conflicting-registration'
 }
 & $HelperPath
 exit ([int]$LASTEXITCODE)
@@ -158,6 +168,8 @@ test('USB helper keeps its physical and native print monitor checks at the PRINT
     for (const scenario of ['dynamic-other-library', 'dynamic-non-os-signature']) {
       assert.deepEqual(run(scenario), { status: 1, output: [{ state: 'error' }], trace: dynamicPort });
     }
+    assert.deepEqual(run('dynamic-conflicting-registration'), { status: 1, output: [{ state: 'error' }],
+      trace: [...dynamicPort, 'checked-explicit-dynamic-library'] });
     assert.deepEqual(run('dynamic-swapped-monitor'), { status: 1, output: [{ state: 'ready' }, { state: 'error' }],
       trace: [...dynamicPort, 'checked-raw', 'opened', 'verified-port', 'closed'] });
   });

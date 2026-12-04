@@ -7,9 +7,15 @@ function Confirm-DynamicUsbMonitor([string]$port) {
     $library = 'usbmon.dll'
     [SmoothiesUsbSpool]::RequireLocalWritablePort($port, $monitor)
     # Windows 10 can report the dynamic port through its inbox USB Monitor.
-    $registered = Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Print\Monitors\USB Monitor' -Name Driver
+    $registry = 'HKLM:\SYSTEM\CurrentControlSet\Control\Print\Monitors'
+    $registered = Get-ItemProperty -LiteralPath (Join-Path $registry 'USB Monitor') -Name Driver
     if ($registered.Driver -ine $library) {
         throw 'USB receipt port has an unexpected print monitor library'
+    }
+    $dynamicRegistration = Join-Path $registry $monitor
+    if ((Test-Path -LiteralPath $dynamicRegistration) -and
+        (Get-ItemProperty -LiteralPath $dynamicRegistration -Name Driver).Driver -ine $library) {
+        throw 'USB receipt port has a conflicting dynamic print monitor'
     }
     $signature = Get-AuthenticodeSignature -LiteralPath (Join-Path ([Environment]::SystemDirectory) $library)
     if ($signature.Status -ne 'Valid' -or $signature.IsOSBinary -ne $true) {
