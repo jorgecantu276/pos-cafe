@@ -129,13 +129,19 @@ test('candidate startup failure restores last good version and rejects repeat ac
     await writeFile(privateFile, 'preserve this exact synthetic data');
     const before = await fileHash(privateFile);
     const launched: string[] = [];
-    const launch = async (_root: string, active: typeof baseline) => {
+    const deadlines: number[] = [];
+    const bootStart = performance.now();
+    const launch = async (_root: string, active: typeof baseline, options?: { deadline?: number }) => {
+      assert.ok(options?.deadline && options.deadline > performance.now());
       launched.push(active.id);
+      deadlines.push(options.deadline);
       return { ready: active.id === baseline.id, finished: Promise.resolve(active.id === baseline.id ? 0 : 1), stop: async () => {} };
     };
     const args = { root: f.root, launch, log: () => {}, idle: async () => async () => {}, source: async () => { throw Error('offline'); } };
     assert.equal(await runAutoUpdate(args), 0);
     assert.deepEqual(launched, [release.id, baseline.id]);
+    assert.ok(deadlines[1] - deadlines[0] >= 125_000, 'the last good release has a reserved share of the cold-launch window');
+    assert.ok(deadlines[1] - bootStart < 280_000, 'the initial trial and fallback share the existing PowerShell launcher window');
     assert.equal(await fileHash(privateFile), before);
     launched.length = 0;
     assert.equal(await runAutoUpdate(args), 0);
@@ -160,6 +166,35 @@ test('only verified healthy startup commits the candidate while retaining previo
     assert.equal(JSON.parse(await readFile(path.join(f.root, 'release.json'), 'utf8')).id, release.id);
     assert.equal(JSON.parse(await readFile(path.join(f.root, 'release.previous.json'), 'utf8')).id, baseline.id);
     assert.equal(await fileHash(path.join(f.root, 'actualizaciones/public-key.pem')), trust);
+  } finally { await f.cleanup(); }
+});
+
+test('a slow cold update gate defers the prepared candidate without rejecting it or holding the idle lock during baseline startup', async () => {
+  const f = await fixture();
+  try {
+    await stageUpdate({ ...f, policy, baseline });
+    const preparedPath = path.join(f.root, 'actualizaciones/prepared.json');
+    const prepared = await readFile(preparedPath, 'utf8');
+    let time = 0;
+    let released = false;
+    const launches: string[] = [];
+    const result = await runAutoUpdate({
+      root: f.root, log: () => {}, now: () => time,
+      idle: async () => {
+        time += 120_000;
+        return async () => { released = true; };
+      },
+      launch: async (_root, active, options) => {
+        launches.push(active.id);
+        assert.equal(released, true);
+        assert.ok(options?.deadline && options.deadline - time >= 125_000);
+        return { ready: false, finished: Promise.resolve(1), stop: async () => {} };
+      },
+    });
+    assert.equal(result, 1);
+    assert.deepEqual(launches, [baseline.id]);
+    assert.equal(await readFile(preparedPath, 'utf8'), prepared);
+    await assert.rejects(readFile(path.join(f.root, 'actualizaciones/state.json'), 'utf8'), { code: 'ENOENT' });
   } finally { await f.cleanup(); }
 });
 test('candidate launcher exception also rejects that candidate and opens the known good version', async () => {

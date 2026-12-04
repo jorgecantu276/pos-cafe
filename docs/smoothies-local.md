@@ -12,7 +12,7 @@ El POS, las ventas, el recetario y las fotos del catálogo quedan en la PC de ca
 
 ## Abrir la caja a diario
 
-Haz clic en **POS Smoothies** y entra con tu usuario. El servidor arranca en segundo plano al iniciar sesión en Windows y el acceso directo reutiliza el servidor si ya está listo. En la primera instalación, la impresión funciona en modo simulado. Prueba el papel y las colas de la impresora del negocio antes de habilitar la impresión física.
+Haz clic en **POS Smoothies** y entra con tu usuario. Al iniciar sesión con la cuenta de Windows de caja, el servidor abre en segundo plano, inicia Docker Desktop si hace falta y espera a que responda la base local. El acceso directo reutiliza el servidor si ya está listo. Si el servidor sigue sin abrir, revisa `servidor-error.log` en `%LOCALAPPDATA%\POS Smoothies\diagnostico`. En la primera instalación, la impresión funciona en modo simulado. Prueba el papel y las colas de la impresora del negocio antes de habilitar la impresión física.
 
 En **Configuración → Respaldos** puedes comprobar el último respaldo automático y descargarlo. La copia cifrada incluye ventas, cortes, recetario, catálogo, conteos, fotos subidas al catálogo y registro local de impresión. Usa **Subir foto** para que se vea y se respalde sin internet. Guarda una copia fuera de la PC y su clave por separado. La clave está en `%LOCALAPPDATA%\POS Smoothies\clave\recuperacion.key`. Antes de apagar la PC al terminar el turno, comprueba que el último respaldo corresponde a ese cierre.
 

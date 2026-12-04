@@ -85,7 +85,7 @@ try {
     'config/smoothies-site.example.json', 'config/smoothies-reporting.example.json',
     ...['Install-Smoothies.ps1','Launch-Smoothies.ps1','install-local.mjs','prepare-local.mjs',
       'provision-supabase.mjs','provision-lan.mjs','New-LanCertificate.ps1','lan.mjs','site-plan.mjs','support-report.mjs','Publish-BackupCopy.ps1','export-backup.mjs','restore-local.mjs','restore-contract.mjs','database-contract.mjs','start-local.mjs','stop-local.mjs','auto-update.mjs',
-      'Extract-Smoothies-Update.ps1','supabase']
+      'backend-startup.mjs','Extract-Smoothies-Update.ps1','supabase']
       .map(name => `scripts/smoothies/${name}`)]);
   copy(source, runtimePath, ['BackendOwnership.psm1', 'SupportTransport.psm1', 'SmoothiesSupport.psm1', 'Report-SmoothiesSupport.ps1', 'Install-SmoothiesSupport.ps1', 'support-transport-origin.json'].map(name => `scripts/smoothies/${name}`));
   runtimeDependency('pg');

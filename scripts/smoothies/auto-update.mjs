@@ -8,9 +8,13 @@ import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { Client } from 'pg';
+import { smoothiesAppLaunchMs } from './backend-startup.mjs';
 
 const hex = /^[a-f0-9]{64}$/;
 const idPattern = /^[a-f0-9]{16}$/;
+// The installed PowerShell shortcut waits 280 seconds, including cold update rollback.
+const coldBootMs = 265_000;
+const coldUpdateTrialMs = 125_000;
 const commitPattern = /^[a-f0-9]{40}$/;
 const releasePattern = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-rc\.([1-9]\d*))?$/;
 const maximumZipBytes = 300 * 1024 * 1024;
@@ -249,13 +253,16 @@ export async function acquireIdle(env = process.env, { live = false } = {}) {
     return async () => { releasePrint(); await db.end(); };
   } catch (error) { releasePrint?.(); await db.end(); throw error; }
 }
-async function instance() {
-  const response = await fetch('http://127.0.0.1:3180/api/local-instance', { redirect: 'error', signal: AbortSignal.timeout(1000) }).catch(() => null);
+async function instance(timeout = 1000) {
+  const response = await fetch('http://127.0.0.1:3180/api/local-instance', { redirect: 'error', signal: AbortSignal.timeout(timeout) }).catch(() => null);
   if (!response) return null;
   assert.ok(response.ok, 'El puerto de caja esta ocupado.');
   return response.json();
 }
-export async function launchWindows(root, release) {
+export async function launchWindows(root, release, { deadline = Infinity } = {}) {
+  deadline = Math.min(deadline, performance.now() + smoothiesAppLaunchMs);
+  const remaining = maximum => Math.max(0, Math.min(maximum, Math.floor(deadline - performance.now())));
+  if (!remaining(smoothiesAppLaunchMs)) return { ready: false, finished: Promise.resolve(1), stop: async () => {} };
   const folder = path.join(root, 'versiones', release.id);
   const child = spawn(path.join(folder, 'node.exe'), [path.join(folder, 'app/scripts/smoothies/start-local.mjs'), 'start'], {
     cwd: path.join(folder, 'app'), windowsHide: true, stdio: 'inherit',
@@ -263,27 +270,29 @@ export async function launchWindows(root, release) {
   });
   const finished = new Promise(resolve => { child.once('error', () => resolve(1)); child.once('exit', code => resolve(code ?? 1)); });
   let ready = false;
-  const deadline = Date.now() + 125_000;
   async function stop() {
-    if (child.exitCode !== null || child.signalCode !== null) return;
+    if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
     if (process.platform === 'win32') await command('taskkill.exe', ['/PID', String(child.pid), '/T', '/F']).catch(() => {});
     else child.kill();
     await finished;
   }
   try {
-    while (Date.now() < deadline && child.pid && child.exitCode === null && child.signalCode === null) {
-      const current = await instance();
+    while (child.pid && child.exitCode === null && child.signalCode === null) {
+      const limit = remaining(1000);
+      if (!limit) break;
+      const current = await instance(limit);
       if (current?.packageId === release.id && current.protocol === 1) { ready = true; break; }
       if (current) break;
-      await sleep(250);
+      await sleep(remaining(250));
     }
   } catch { ready = false; }
   finally { if (!ready) await stop(); }
   return { ready, finished, stop };
 }
 export async function runAutoUpdate({ root, launch = launchWindows, idle = acquireIdle, source = download, extract = extractWindowsZip,
-  probe = instance, interval = 15 * 60_000, idleInterval = 10_000, log = console.log }) {
+  probe = instance, interval = 15 * 60_000, idleInterval = 10_000, log = console.log, now = () => performance.now() }) {
   assert.ok(path.isAbsolute(root));
+  const bootDeadline = now() + coldBootMs;
   let baseline = await json(path.join(root, 'release.json'));
   assert.ok(idPattern.test(baseline.id));
   const updates = path.join(root, 'actualizaciones');
@@ -301,10 +310,10 @@ export async function runAutoUpdate({ root, launch = launchWindows, idle = acqui
     if (!verifyFiles) return { id: update.packageId };
     return verifyPackage(path.join(root, 'versiones', update.packageId), update, baseline);
   }
-  async function activate(candidate) {
+  async function activate(candidate, trialOptions, fallbackOptions) {
     const release = { ...candidate, settingsPath: baseline.settingsPath };
     let trial;
-    try { trial = await launch(root, release); }
+    try { trial = await launch(root, release, trialOptions); }
     catch { trial = { ready: false, finished: Promise.resolve(1), stop: async () => {} }; }
     if (trial.ready) {
       try {
@@ -322,7 +331,7 @@ export async function runAutoUpdate({ root, launch = launchWindows, idle = acqui
       try { await saveJson(path.join(updates, 'state.json'), { rejected: [...new Set([...state.rejected, candidate.id])] }); }
       catch { policy = null; log('Actualizaciones pausadas. No se pudo guardar el resultado.'); }
       log('La version nueva no abrio. Se conserva la version anterior.');
-      return launch(root, baseline);
+      return launch(root, baseline, fallbackOptions);
     }
     return trial;
   }
@@ -332,7 +341,15 @@ export async function runAutoUpdate({ root, launch = launchWindows, idle = acqui
       candidate = await preparedCandidate();
       if (candidate) unlock = await idle();
     } catch { candidate = null; log('La actualizacion espera a un turno cerrado sin operaciones pendientes.'); }
-    running = candidate ? await activate(candidate) : await launch(root, baseline);
+    const trialDeadline = now() + coldUpdateTrialMs;
+    if (candidate && trialDeadline + coldUpdateTrialMs <= bootDeadline) {
+      running = await activate(candidate, { deadline: trialDeadline }, { deadline: bootDeadline });
+    } else {
+      const releaseIdle = unlock;
+      unlock = null;
+      await releaseIdle?.();
+      running = await launch(root, baseline, { deadline: bootDeadline });
+    }
   } finally { await unlock?.(); }
   if (!running.ready) return await running.finished ?? 1;
   const stop = new AbortController();

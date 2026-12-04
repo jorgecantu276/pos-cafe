@@ -6,6 +6,7 @@ import { setTimeout as wait } from 'node:timers/promises';
 import path from 'node:path';
 import { localTarget } from './prepare-local.mjs';
 import { openSmoothiesLan, readSmoothiesLan } from './lan.mjs';
+import { ensureSmoothiesBackend } from './backend-startup.mjs';
 
 const root = path.resolve(import.meta.dirname, '../..');
 const action = process.argv[2];
@@ -45,16 +46,8 @@ let configId;
 let releaseId;
 let instanceToken;
 
-function docker(args, timeout) {
-  return new Promise((resolve, reject) => {
-    const child = spawn('docker', args, { windowsHide: true, stdio: 'ignore', timeout });
-    child.once('error', reject);
-    child.once('exit', code => resolve(code === 0));
-  });
-}
-
-async function backendReady() {
-  const options = { redirect: 'error', signal: AbortSignal.timeout(2500) };
+async function backendReady(timeout) {
+  const options = { redirect: 'error', signal: AbortSignal.timeout(timeout) };
   const [health, catalog] = await Promise.all([
     fetch(new URL('/auth/v1/health', api), { ...options, headers: { apikey: anon } }).catch(() => null),
     fetch(new URL('/rest/v1/extras?select=applicable_product_ids&limit=1', api), {
@@ -62,25 +55,6 @@ async function backendReady() {
     }).catch(() => null),
   ]);
   return health?.ok === true && catalog?.ok === true;
-}
-
-async function startBackend() {
-  assert.ok(path.isAbsolute(composeFile) && !/^(?:\\\\|\/\/)/.test(composeFile) && (await stat(composeFile)).isFile(),
-    'Indica una ruta local absoluta al archivo Compose de smoothies.');
-  try {
-    if (!await docker(['info', '--format', '{{.ServerVersion}}'], 5000)) {
-      assert.equal(process.platform, 'win32');
-      assert.ok(await docker(['desktop', 'start', '--timeout', '60'], 65_000));
-    }
-    assert.ok(await docker(['compose', '--project-name', 'pos-smoothies', '-f', composeFile, 'start'], 30_000));
-  } catch {
-    throw new Error('No se pudo iniciar la base de smoothies. Abre Docker Desktop y revisa que el proyecto pos-smoothies esté instalado.');
-  }
-  for (let attempt = 0; attempt < 45; attempt++) {
-    if (await backendReady()) return;
-    await new Promise(resolve => setTimeout(resolve, 500));
-  }
-  throw new Error('La base local de smoothies no respondió. Revisa Docker Desktop y vuelve a abrir caja.');
 }
 
 if (!building) {
@@ -100,10 +74,7 @@ if (!building) {
     ...(lan ? [[lan.origin, lan.fingerprint, ...(lan.localHostname ? [lan.localHostname] : [])]] : []), ...(backupExportDirectory ? [backupExportDirectory] : []),
     ...(receiptSettings ? [[receiptUsb ?? receiptPort, receiptEnabledAt]] : [])]));
   instanceToken = randomUUID();
-  if (!await backendReady()) {
-    assert.ok(composeFile, 'Inicia la base local o configura SMOOTHIES_COMPOSE_FILE antes de abrir caja.');
-    await startBackend();
-  }
+  await ensureSmoothiesBackend({ ready: backendReady, composeFile });
   await mkdir(printDirectory, { recursive: true });
 }
 const env = {
