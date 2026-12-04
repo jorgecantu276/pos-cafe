@@ -54,6 +54,12 @@ public static class SmoothiesUsbSpool {
         if (Environment.GetEnvironmentVariable("POS_TEST_USB_SCENARIO") == "wrong-port")
             throw new InvalidOperationException("Synthetic USB monitor port mismatch");
     }
+    public static void RequireLocalWritablePort(string port, string monitor) {
+        Record("checked-dynamic-port");
+        if (port != "USB001" || monitor != "Dynamic Print Monitor" ||
+            Environment.GetEnvironmentVariable("POS_TEST_USB_SCENARIO") == "dynamic-redirected")
+            throw new InvalidOperationException("Synthetic port was redirected");
+    }
     public static void RequireRaw(string processor) { Record("checked-raw"); }
     public static IntPtr Open(string queue) { Record("opened"); return new IntPtr(1); }
     public static uint Submit(IntPtr handle, string title, byte[] bytes) {
@@ -67,6 +73,12 @@ function Add-Type([string]$TypeDefinition) {
     # Compile the real P/Invoke code on PS5.1, without replacing the fake
     # spooler or allowing the real code to access a printer.
     Microsoft.PowerShell.Utility\Add-Type -TypeDefinition ($TypeDefinition.Replace('class SmoothiesUsbSpool', 'class SmoothiesUsbSpoolCompiled'))
+    foreach ($flags in @(1, 3)) {
+        if (![SmoothiesUsbSpoolCompiled]::IsLocalWritablePortType($flags)) { throw 'Local write/read port rejected' }
+    }
+    foreach ($flags in @(0, 2, 4, 5, 7, 9, 11, 17)) {
+        if ([SmoothiesUsbSpoolCompiled]::IsLocalWritablePortType($flags)) { throw 'Unsupported port type accepted' }
+    }
 }
 function Get-CimInstance($Class) {
     [pscustomobject]@{ Name = $env:POS_TEST_USB_QUEUE; Local = $true; Network = $false; Shared = $false
@@ -83,13 +95,31 @@ function Get-PnpDevice([switch]$PresentOnly) {
     }
 }
 function Get-PnpDeviceProperty($InstanceId, $KeyName) { [pscustomobject]@{ Data = 'USB\VID_0001&PID_0002\FIXTURE' } }
-function Get-PrinterPort($Name) { [pscustomobject]@{ Name = 'USB001'; PortMonitor = 'USB Monitor' } }
+function Get-PrinterPort($Name) {
+    $monitor = 'USB Monitor'
+    if ($env:POS_TEST_USB_SCENARIO -like 'dynamic*' -and
+        ($env:POS_TEST_USB_SCENARIO -ne 'dynamic-swapped-monitor' -or $script:presentReads -eq 1)) {
+        $monitor = 'Dynamic Print Monitor'
+    }
+    [pscustomobject]@{ Name = 'USB001'; PortMonitor = $monitor }
+}
+function Get-AuthenticodeSignature($LiteralPath) {
+    if ($LiteralPath -cne (Join-Path ([Environment]::SystemDirectory) 'usbmon.dll')) { throw 'Unexpected monitor library path' }
+    [pscustomobject]@{ Status = 'Valid'; IsOSBinary = ($env:POS_TEST_USB_SCENARIO -ne 'dynamic-non-os-signature') }
+}
+function Get-ItemProperty($LiteralPath, $Name) {
+    if ($LiteralPath -cne 'HKLM:\SYSTEM\CurrentControlSet\Control\Print\Monitors\USB Monitor' -or $Name -cne 'Driver') {
+        throw 'Unexpected print monitor registration'
+    }
+    [IO.File]::AppendAllText($env:POS_TEST_USB_SPOOL_LOG, ('checked-dynamic-library' + [char]10))
+    [pscustomobject]@{ Driver = $(if ($env:POS_TEST_USB_SCENARIO -eq 'dynamic-other-library') { 'vendor.dll' } else { 'usbmon.dll' }) }
+}
 & $HelperPath
 exit ([int]$LASTEXITCODE)
 `;
 
-test('USB helper refuses an unbound port and creates a raw job only after PRINT with the same device present',
-  { skip: process.platform !== 'win32', timeout: 30_000 }, t => {
+test('USB helper keeps its physical and native print monitor checks at the PRINT fence',
+  { skip: process.platform !== 'win32', timeout: 60_000 }, t => {
     const directory = mkdtempSync(path.join(tmpdir(), 'smoothies-usb-transport-'));
     t.after(() => rmSync(directory, { recursive: true, force: true }));
     const wrapper = path.join(directory, 'fixture.ps1');
@@ -116,7 +146,18 @@ test('USB helper refuses an unbound port and creates a raw job only after PRINT 
       trace: ['verified-port', 'checked-raw', 'opened', 'closed'] });
     assert.deepEqual(run('swapped'), { status: 1, output: [{ state: 'ready' }, { state: 'error' }],
       trace: ['verified-port', 'checked-raw', 'opened', 'closed'] });
-    assert.deepEqual(run('normal'), { status: 0, output: [{ state: 'ready' }, { state: 'submitted', jobId: 42 }],
-      trace: ['verified-port', 'checked-raw', 'opened', 'verified-port',
-        'submitted=' + [...bytes].map(byte => byte.toString(16).padStart(2, '0').toUpperCase()).join('-'), 'closed'] });
+    const submitted = 'submitted=' + [...bytes].map(byte => byte.toString(16).padStart(2, '0').toUpperCase()).join('-');
+    const success = { status: 0, output: [{ state: 'ready' }, { state: 'submitted', jobId: 42 }] };
+    assert.deepEqual(run('normal'), { ...success,
+      trace: ['verified-port', 'checked-raw', 'opened', 'verified-port', submitted, 'closed'] });
+    const dynamicPort = ['verified-port', 'checked-dynamic-port', 'checked-dynamic-library'];
+    assert.deepEqual(run('dynamic'), { ...success,
+      trace: [...dynamicPort, 'checked-raw', 'opened', ...dynamicPort, submitted, 'closed'] });
+    assert.deepEqual(run('dynamic-redirected'),
+      { status: 1, output: [{ state: 'error' }], trace: ['verified-port', 'checked-dynamic-port'] });
+    for (const scenario of ['dynamic-other-library', 'dynamic-non-os-signature']) {
+      assert.deepEqual(run(scenario), { status: 1, output: [{ state: 'error' }], trace: dynamicPort });
+    }
+    assert.deepEqual(run('dynamic-swapped-monitor'), { status: 1, output: [{ state: 'ready' }, { state: 'error' }],
+      trace: [...dynamicPort, 'checked-raw', 'opened', 'verified-port', 'closed'] });
   });

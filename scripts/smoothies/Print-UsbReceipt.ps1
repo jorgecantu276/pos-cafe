@@ -2,6 +2,21 @@ $ErrorActionPreference = 'Stop'
 [Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 
+function Confirm-DynamicUsbMonitor([string]$port) {
+    $monitor = 'Dynamic Print Monitor'
+    $library = 'usbmon.dll'
+    [SmoothiesUsbSpool]::RequireLocalWritablePort($port, $monitor)
+    # Windows 10 can report the dynamic port through its inbox USB Monitor.
+    $registered = Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Print\Monitors\USB Monitor' -Name Driver
+    if ($registered.Driver -ine $library) {
+        throw 'USB receipt port has an unexpected print monitor library'
+    }
+    $signature = Get-AuthenticodeSignature -LiteralPath (Join-Path ([Environment]::SystemDirectory) $library)
+    if ($signature.Status -ne 'Valid' -or $signature.IsOSBinary -ne $true) {
+        throw 'USB receipt port monitor is not a verified Windows component'
+    }
+}
+
 function Get-VerifiedUsbQueue($target) {
     $queues = @(Get-CimInstance Win32_Printer | Where-Object { $_.Name -ceq $target.queue })
     if ($queues.Count -ne 1) { throw 'USB receipt queue is unavailable' }
@@ -17,14 +32,20 @@ function Get-VerifiedUsbQueue($target) {
         throw 'USB receipt queue belongs to a different device'
     }
     # A logical queue can be retargeted or lack a hardware association. Prove
-    # that the present USB Monitor interface still owns the exact port.
+    # that the present USB printer interface still owns the exact port.
     $parent = (Get-PnpDeviceProperty -InstanceId $selected[0].InstanceId -KeyName 'DEVPKEY_Device_Parent').Data
     [SmoothiesUsbSpool]::RequireUsbPort($target.deviceInstanceId, [string]$parent, [int]$target.port.Substring(3))
     $ports = @(Get-PrinterPort -Name $target.port)
-    if ($ports.Count -ne 1 -or $ports[0].Name -cne $target.port -or $ports[0].PortMonitor -ne 'USB Monitor') {
+    if ($ports.Count -ne 1 -or $ports[0].Name -cne $target.port) {
         throw 'USB receipt port is unavailable'
     }
-    return $queue
+    $monitor = $ports[0].PortMonitor
+    if ($monitor -ceq 'Dynamic Print Monitor') {
+        Confirm-DynamicUsbMonitor $target.port
+    } elseif ($monitor -ne 'USB Monitor') {
+        throw 'USB receipt port has an unexpected print monitor'
+    }
+    return [pscustomobject]@{ PrintProcessor = $queue.PrintProcessor; PortMonitor = $monitor }
 }
 
 $handle = [IntPtr]::Zero
@@ -68,6 +89,15 @@ public static class SmoothiesUsbSpool {
         public IntPtr Reserved;
     }
 
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct PortInfo {
+        public string Name;
+        public string Monitor;
+        public string Description;
+        public uint Type;
+        public uint Reserved;
+    }
+
     [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern IntPtr SetupDiGetClassDevs(ref Guid guid, string enumerator, IntPtr parent, uint flags);
     [DllImport("setupapi.dll", SetLastError = true)]
@@ -84,6 +114,8 @@ public static class SmoothiesUsbSpool {
 
     [DllImport("winspool.drv", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern bool OpenPrinter(string name, out IntPtr handle, IntPtr defaults);
+    [DllImport("winspool.drv", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool EnumPorts(string server, uint level, IntPtr buffer, uint size, out uint needed, out uint returned);
     [DllImport("winspool.drv", SetLastError = true)]
     private static extern bool ClosePrinter(IntPtr handle);
     [DllImport("winspool.drv", CharSet = CharSet.Unicode, SetLastError = true)]
@@ -143,6 +175,39 @@ public static class SmoothiesUsbSpool {
         }
     }
 
+    public static bool IsLocalWritablePortType(uint type) {
+        const uint writable = 0x1;
+        const uint readable = 0x2;
+        return (type & writable) != 0 && (type & ~(writable | readable)) == 0;
+    }
+
+    public static void RequireLocalWritablePort(string port, string monitor) {
+        const int insufficientBuffer = 122;
+        uint size, returned;
+        if (EnumPorts(null, 2, IntPtr.Zero, 0, out size, out returned) || Marshal.GetLastWin32Error() != insufficientBuffer
+            || size == 0 || size > 1048576) throw new InvalidOperationException("Print spooler enumeration is unavailable");
+        var buffer = Marshal.AllocHGlobal((int)size);
+        try {
+            uint actualSize;
+            if (!EnumPorts(null, 2, buffer, size, out actualSize, out returned))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            var stride = Marshal.SizeOf(typeof(PortInfo));
+            if (returned > size / stride) throw new InvalidOperationException("Invalid print spooler response");
+            PortInfo? match = null;
+            for (int i = 0; i < returned; i++) {
+                var row = (PortInfo)Marshal.PtrToStructure(IntPtr.Add(buffer, i * stride), typeof(PortInfo));
+                if (!String.Equals(row.Name, port, StringComparison.Ordinal)) continue;
+                if (match.HasValue) throw new InvalidOperationException("Ambiguous print spooler entry");
+                match = row;
+            }
+            if (!match.HasValue || !IsLocalWritablePortType(match.Value.Type) || match.Value.Reserved != 0
+                || !String.Equals(match.Value.Monitor, monitor, StringComparison.Ordinal))
+                throw new InvalidOperationException("Print port is not local and writable through the enrolled monitor");
+        } finally {
+            Marshal.FreeHGlobal(buffer);
+        }
+    }
+
     public static IntPtr Open(string queue) {
         IntPtr handle;
         if (!OpenPrinter(queue, out handle, IntPtr.Zero)) throw new Win32Exception(Marshal.GetLastWin32Error());
@@ -196,7 +261,9 @@ public static class SmoothiesUsbSpool {
     # submitting, then recheck the enrolled destination before starting it.
     if ([Console]::ReadLine() -cne 'PRINT') { throw 'No dispatch permission' }
     $dispatchQueue = Get-VerifiedUsbQueue $job
-    if ($dispatchQueue.PrintProcessor -cne $queue.PrintProcessor) { throw 'USB print processor changed' }
+    if ($dispatchQueue.PrintProcessor -cne $queue.PrintProcessor -or $dispatchQueue.PortMonitor -cne $queue.PortMonitor) {
+        throw 'USB print processor or port monitor changed'
+    }
     $jobId = [SmoothiesUsbSpool]::Submit($handle, [string]$job.title, $bytes)
     [Console]::WriteLine(('{{"state":"submitted","jobId":{0}}}' -f $jobId))
 } catch {
