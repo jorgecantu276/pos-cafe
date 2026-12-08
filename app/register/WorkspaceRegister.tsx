@@ -2,7 +2,7 @@
 import { posProfile } from '@/lib/pos-profile';
 import { receivedCashMXN, usdCashQuote } from '@/lib/usd-cash';
 
-import { memo, useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import ProductPhoto from '@/components/ProductPhoto';
 import PagerPicker from './PagerPicker';
 import { Keyboard, Minus, Plus, Search, X, Pencil, Trash2, Printer, UserRound, ChevronRight, Coffee, Settings2, ArrowRight, Sparkles } from 'lucide-react';
@@ -41,10 +41,11 @@ function SmoothieCup({ name, creamy = false, toppings = false }: { name: string;
   </span>;
 }
 
-export function WorkspaceDialog({ title, children, onClose, busy = false, className = '', headerAccessory }: {
-  title: string; children: ReactNode; onClose?: () => void; busy?: boolean; className?: string; headerAccessory?: ReactNode;
+export function WorkspaceDialog({ title, children, onClose, busy = false, className = '', headerAccessory, focusTitle = false }: {
+  title: string; children: ReactNode; onClose?: () => void; busy?: boolean; className?: string; headerAccessory?: ReactNode; focusTitle?: boolean;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
     const node = ref.current;
     if (!node) return;
@@ -52,8 +53,14 @@ export function WorkspaceDialog({ title, children, onClose, busy = false, classN
     else node.setAttribute('open', ''); // DOM test environment.
     return () => { if (typeof node.close === 'function') node.close(); };
   }, []);
+  useEffect(() => {
+    if (focusTitle) {
+      if (ref.current) ref.current.scrollTop=0;
+      heading.current?.focus({preventScroll:true});
+    }
+  },[focusTitle,title]);
   return <dialog ref={ref} aria-label={title} className={`workspace-dialog ${className}`} onCancel={event => { event.preventDefault(); if (!busy) onClose?.(); }}>
-    <header>{headerAccessory ? <div className="workspace-dialog-heading"><h2>{title}</h2>{headerAccessory}</div> : <h2>{title}</h2>}{onClose && <button type="button" className="workspace-icon" aria-label={`Cerrar ${title}`} disabled={busy} onClick={onClose}><X size={22} /></button>}</header>
+    <header>{headerAccessory ? <div className="workspace-dialog-heading"><h2>{title}</h2>{headerAccessory}</div> : <h2 ref={heading} tabIndex={focusTitle?-1:undefined}>{title}</h2>}{onClose && <button type="button" className="workspace-icon" aria-label={`Cerrar ${title}`} disabled={busy} onClick={onClose}><X size={22} /></button>}</header>
     {children}
   </dialog>;
 }
@@ -157,7 +164,7 @@ export default function WorkspaceRegister(p: RegisterProps) {
         </div>
         {keyboard && <div className="workspace-search-keys"><div><button type="button" onClick={() => setKeyboard(false)}>Listo</button></div><WorkspaceKeyboard value={p.search} onChange={filter} /></div>}
       </section>
-      <aside className="workspace-order" aria-label="Orden actual"><header><h1>Orden actual</h1>
+      <aside className="workspace-order" aria-label="Orden actual">{p.clipStatus}<header><h1>Orden actual</h1>
         <span className="workspace-order-count" key={drinkCount}>{drinkCount}</span><button type="button" className="workspace-icon" aria-label="Vaciar orden" disabled={!p.items.length || p.disabled} onClick={() => { if (confirm('¿Vaciar esta orden?')) p.onClear(); }}><Trash2 size={20} /></button></header>
         <div className="workspace-order-tools">
           <button type="button" className="workspace-order-client" disabled={p.disabled} onClick={() => setPanel('customer')}><UserRound size={19} /><span>{p.customer?.name ?? 'Cliente (opcional)'}</span><ChevronRight size={18} /></button>
@@ -295,7 +302,31 @@ export function WorkspaceCustomization(p: CustomizationProps) {
   </div><footer>{p.onRemove && <button type="button" onClick={p.onRemove}>Quitar</button>}{p.product && <span className="workspace-custom-price" aria-live="polite">{money(total)}</span>}<button type="button" className="workspace-primary" disabled={!p.product || missingChoice} onClick={p.onConfirm}>{p.quantity !== undefined ? 'Guardar cambios' : 'Agregar a la orden'}</button></footer></WorkspaceDialog>;
 }
 
-export function WorkspaceCheckout(p: CheckoutProps) {
+function PaymentViewport({stage,children}:{stage:'checkout'|'clip'|'saved';children:ReactNode}) {
+  const frame=useRef<HTMLDivElement>(null), content=useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const box=frame.current, inner=content.current;
+    if (!box || !inner || typeof ResizeObserver !== 'function') return;
+    const measure=()=>{
+      if (!inner.getClientRects().length) return;
+      box.style.height=`${Math.ceil(inner.getBoundingClientRect().height)}px`;
+    };
+    measure();
+    const resize=new ResizeObserver(measure);
+    resize.observe(inner);
+    return ()=>resize.disconnect();
+  },[]);
+  return <div className="caja-payment-viewport" ref={frame}>
+    <div className="caja-payment-content" ref={content}>
+      <div className="caja-payment-stage" key={stage}>{children}</div>
+    </div>
+  </div>;
+}
+
+export function WorkspaceCheckout(p: CheckoutProps & {
+  animatePayment?: boolean;
+  paymentStage?: { kind:'clip'|'saved'; content:ReactNode; onClose?:()=>void };
+}) {
   const [currency, setCurrency] = useState<'MXN' | 'USD'>('MXN');
   const [cardConfirmed, setCardConfirmed] = useState(false);
   const cash = p.method === 'Efectivo' || p.method === 'Mixto';
@@ -307,10 +338,22 @@ export function WorkspaceCheckout(p: CheckoutProps) {
   const change = <div className={`workspace-change ${received < p.total ? 'is-short' : ''}`} aria-live="polite"><span>{received < p.total ? 'Faltan MXN' : p.smoothies ? 'Cambio MXN' : 'Cambio'}</span><strong>{money(Math.abs(received - p.total))}</strong></div>;
   const bills = [50, 100, 200, 500, 1000].filter(value => value >= p.total).slice(0, 3);
   const key = (value: string) => { if ((currency === 'USD' ? /^\d{0,8}$/ : /^\d{0,8}(?:\.\d{0,2})?$/).test(value)) (currency === 'MXN' ? p.onMXN : p.onUSD)(value); };
-  return <WorkspaceDialog title="Cobrar" onClose={p.onClose} busy={p.busy} className={`workspace-checkout${p.smoothies ? ' smoothie-checkout' : ''}`}><div className="workspace-dialog-content"><div className={`workspace-checkout-main ${cash ? 'has-cash' : ''}`}><section className="workspace-checkout-details"><div className={`workspace-checkout-summary${p.smoothies ? '' : ' has-dual-totals'}`}>
+  const stage=p.paymentStage;
+  const title=stage?.kind==='clip'?'Pago con tarjeta':stage?.kind==='saved'?'Venta guardada':'Cobrar';
+  const className=stage?.kind==='clip'?'caja-clip-dialog':stage?.kind==='saved'?'workspace-sale':`workspace-checkout${p.smoothies ? ' smoothie-checkout' : ''}`;
+  const body=stage ? stage.content : <><div className="workspace-dialog-content"><div className={`workspace-checkout-main ${cash ? 'has-cash' : ''}`}><section className="workspace-checkout-details"><div className={`workspace-checkout-summary${p.smoothies ? '' : ' has-dual-totals'}`}>
       {p.smoothies ? <div><span>Total MXN</span><strong>{money(p.total)}</strong></div> : <div className="workspace-checkout-totals"><div><span>Total MXN</span><strong>{money(p.total)}</strong></div><div className="workspace-checkout-usd"><span>Total USD</span><b>{quote === null ? '—' : `$${quote.usd}`}</b></div></div>}
       {!p.smoothies && <select aria-label="Tipo de pedido" value={p.orderType} disabled={p.busy||!!p.phoneOrderLabel} onChange={event => p.onOrderType(event.target.value)}><option value="En Local">Para aquí</option><option value="Para Llevar">Para llevar</option></select>}</div>
-    <div className="workspace-payment-methods" aria-label="Método de pago">{(p.smoothies ? ['Efectivo', 'Tarjeta'] : ['Efectivo', 'Mixto', 'Tarjeta']).map(method => <button type="button" key={method} disabled={p.busy} aria-pressed={p.method === method} onClick={() => { if (p.method === method) return; p.onMethod(method); setCardConfirmed(false); setCurrency('MXN'); }}>{method === 'Mixto' ? 'MXN + USD' : method}</button>)}</div>
+    <div className="workspace-payment-choice" role="group" aria-label="Método de pago"><div className="workspace-payment-methods">{(p.smoothies ? ['Efectivo', 'Tarjeta'] : ['Efectivo', 'Mixto', 'Tarjeta']).map(method => <button type="button" key={method}
+      disabled={p.busy || (method === 'Tarjeta' && !!p.onClipCard && (!canCharge || p.clipCardBlocked))}
+      aria-pressed={p.method === method}
+      onClick={() => {
+        if (method === 'Tarjeta' && p.onClipCard) { p.onClipCard(); return; }
+        if (p.method === method) return;
+        p.onMethod(method); setCardConfirmed(false); setCurrency('MXN');
+      }}>{method === 'Mixto' ? 'MXN + USD' : method}</button>)}</div>
+    {p.onManualCard && <button type="button" className="workspace-manual-card" disabled={p.busy || !canCharge} onClick={p.onManualCard}>Cobrar en Clip</button>}
+    </div>
     {cash && <div className="workspace-cash-fields"><label>Recibido MXN<input aria-label="Recibido MXN" inputMode="decimal" disabled={p.busy} value={p.mxn} onFocus={() => setCurrency('MXN')} onChange={event => p.onMXN(event.target.value)} /></label>
       {p.method === 'Mixto' && <label>Recibido USD<input aria-label="Recibido USD" inputMode="numeric" disabled={p.busy} value={p.usd} onFocus={() => setCurrency('USD')} onChange={event => { if (/^\d{0,8}$/.test(event.target.value)) p.onUSD(event.target.value); }} /></label>}
       {p.method === 'Efectivo' && <button type="button" disabled={p.busy} onClick={() => { p.onMXN(String(p.total)); p.onUSD(''); }}>Importe exacto</button>}
@@ -318,9 +361,13 @@ export function WorkspaceCheckout(p: CheckoutProps) {
       {p.smoothies && !!bills.length && <div className="smoothie-bills" role="group" aria-label="Billetes recibidos">{bills.map(bill => <button type="button" key={bill} disabled={p.busy} aria-pressed={received === bill} onClick={() => p.onMXN(String(bill))}>${bill}</button>)}</div>}
       {p.smoothies && change}
     </div>}
-    {p.method === 'Tarjeta' && !p.clipEnabled && <label className="workspace-card-confirm"><input type="checkbox" disabled={p.busy} checked={cardConfirmed} onChange={event => setCardConfirmed(event.target.checked)} />Pago aprobado en la terminal</label>}
+    {p.method === 'Tarjeta' && !p.clipEnabled && <label className="workspace-card-confirm"><input type="checkbox" disabled={p.busy} checked={cardConfirmed} onChange={event => setCardConfirmed(event.target.checked)} />Pago aprobado por terminal</label>}
     </section><section className="workspace-checkout-keypad">{p.phoneOrderLabel?<p className="phone-order-state">{p.phoneOrderLabel} · Paga al recoger</p>:p.onPagerNumber&&<PagerPicker value={p.pagerNumber??null} onChange={p.onPagerNumber} disabled={p.busy}/>}{cash && <WorkspaceKeyboard numeric integer={currency === 'USD'} label={`Teclado ${currency}`} disabled={p.busy} value={String(currency === 'MXN' ? p.mxn : p.usd)} onChange={key} />}
-  </section></div></div><footer>{cash && !p.smoothies && change}<button type="button" className="workspace-primary" disabled={p.busy || p.insufficient || !canCharge || !validUSD || (p.method === 'Tarjeta' && !p.clipEnabled && !cardConfirmed)} onClick={()=>{if(canCharge && validUSD)p.onConfirm();}}>{p.busy ? 'Confirmando…' : p.method==='Tarjeta'&&p.clipEnabled?'Enviar a CLIP':'Confirmar pago'}</button></footer></WorkspaceDialog>;
+  </section></div></div><footer>{cash && !p.smoothies && change}<button type="button" className="workspace-primary" disabled={p.busy || p.insufficient || !canCharge || !validUSD || (p.method === 'Tarjeta' && !p.clipEnabled && !cardConfirmed)} onClick={()=>{if(canCharge && validUSD)p.onConfirm();}}>{p.busy ? 'Confirmando…' : p.method==='Tarjeta'&&p.clipEnabled?'Enviar a CLIP':'Confirmar pago'}</button></footer></>;
+  return <WorkspaceDialog title={title} onClose={stage?stage.onClose:p.onClose} busy={p.busy}
+    className={`${className}${p.animatePayment?' caja-payment-dialog':''}`} focusTitle={p.animatePayment}>
+    {p.animatePayment ? <PaymentViewport stage={stage?.kind??'checkout'}>{body}</PaymentViewport> : body}
+  </WorkspaceDialog>;
 }
 
 export function WorkspaceOpening(p: {

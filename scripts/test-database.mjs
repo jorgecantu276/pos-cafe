@@ -19,7 +19,8 @@ import { catalogDatabaseCases } from './catalog/database-cases.mjs';
 import { customerHistoryDatabaseCases } from './customers/history-database-cases.mjs';
 import { inventoryDatabaseCases } from './inventory/database-cases.mjs';
 import { inventoryIntegrationCases } from './inventory/integration-cases.mjs';
-import { clipDatabaseCases } from './clip/database-cases.mjs';
+import { clipDatabaseCases, clipManualFallbackCases } from './clip/database-cases.mjs';
+import { clipTurnDatabaseCases } from './clip/turn-database-cases.mjs';
 import { requiredPagerDatabaseCases } from './pagers/database-cases.mjs';
 import { phoneOrderDatabaseCases } from './phone-orders/database-cases.mjs';
 import { deliveryReadinessDatabaseCases } from './delivery-readiness/database-cases.mjs';
@@ -228,6 +229,7 @@ try {
   await db.query(await readFile(resolve(root,'supabase/migrations/202611020015_order_pager.sql'),'utf8'));
   await db.query(await readFile(resolve(root,'supabase/migrations/202611020016_clip_payments.sql'),'utf8'));
   await db.query(await readFile(resolve(root,'supabase/migrations/202611020017_inventory.sql'),'utf8'));
+  await db.query(await readFile(resolve(root,'supabase/migrations/202612050027_clip_terminal_readiness.sql'),'utf8'));
   assertions+=await clipDatabaseCases(db,connection,ids);
   assertions+=await inventoryDatabaseCases(db,connection,ids);
   assertions+=await inventoryIntegrationCases(db,connection,ids);
@@ -277,7 +279,16 @@ try {
   assertions+=await milkChoiceCases(db,connection);
   assertions+=await wholeUsdDatabaseCases(db,connection);
   assertions+=await brownieSyrupCases(db,connection);
+  await db.query(await readFile(resolve(root,'supabase/migrations/202612060028_clip_manual_fallback.sql'),'utf8'));
+  await db.query(await readFile(resolve(root,'supabase/migrations/202612060029_clip_direct_manual.sql'),'utf8'));
+  await db.query(await readFile(resolve(root,'supabase/migrations/202612060030_clip_recovery.sql'),'utf8'));
+  assertions+=await clipManualFallbackCases(db,connection,ids);
   if(process.env.POS_MENU_BASELINE&&process.env.POS_MENU_UPDATE_SQL)assertions+=await menuUpdateCases(db,connection,process.env.POS_MENU_BASELINE,process.env.POS_MENU_UPDATE_SQL);
+  await Promise.all(clients.splice(1).map(client=>client.end()));
+  await db.query(await readFile(resolve(root,'supabase/migrations/202612060031_clip_parked_orders.sql'),'utf8'));
+  await db.query(await readFile(resolve(root,'supabase/migrations/202612080032_clip_park_before_dispatch.sql'),'utf8'));
+  await db.query(await readFile(resolve(root,'supabase/migrations/202612080033_clip_terminal_cancellation.sql'),'utf8'));
+  assertions+=await clipTurnDatabaseCases(db,connection,ids);
   console.log(`PASS ${assertions} database assertions: permissions, projected login, admin/staff controls, rollback, server pricing, duplicate/replayed requests, concurrent independent sales; legacy stock unchanged, loyalty, shift close/recovery, cancellation.`);
 } finally {
   await Promise.allSettled(clients.map(c=>c.end()));

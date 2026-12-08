@@ -123,7 +123,7 @@ test('a cashier can stop closing when unfinished printing needs attention',async
 // Exercise the actual page handlers with browser/network dependencies replaced;
 // no request reaches Supabase and no print dialog is opened by these checks.
 function handler(name: string, context: Record<string, unknown>, file='../app/register/Register.tsx'): (...args: unknown[]) => unknown {
-  context = { clipEnabled:false,pagerNumber:1,validPagerNumber,phonePending:null,phoneBusy:false,phoneError:'',phoneOrder:false,selectedPhoneOrder:null,setSelectedPhoneOrder:()=>{},readPhoneRequest,readCheckoutReview,setCheckoutReview:()=>{},draftOwner:{current:'test-user'},ClipPaymentPending,catalogStale:false, withDeadline,isDefinitiveWriteRejection,setCountConfirmed:()=>{},setCustomerSearchError:()=>{},setCustomerSearching:()=>{},countConfirmed:true,confirm:()=>true,confirmClosingPrints:async()=>true, errorMessage, withCheckoutLock:async (_key:string, action:()=>Promise<unknown>)=>action(), ...context };
+  context = { clipEnabled:false,parkedBlocksCard:false,parkedClipError:false,parkedClips:[],pagerNumber:1,validPagerNumber,phonePending:null,phoneBusy:false,phoneError:'',phoneOrder:false,selectedPhoneOrder:null,setSelectedPhoneOrder:()=>{},readPhoneRequest,readCheckoutReview,setCheckoutReview:()=>{},draftOwner:{current:'test-user'},ClipPaymentPending,catalogStale:false, withDeadline,isDefinitiveWriteRejection,setCountConfirmed:()=>{},setCustomerSearchError:()=>{},setCustomerSearching:()=>{},countConfirmed:true,confirm:()=>true,confirmClosingPrints:async()=>true, errorMessage, withCheckoutLock:async (_key:string, action:()=>Promise<unknown>)=>action(), ...context };
   const source=ts.createSourceFile('page.tsx',readFileSync(new URL(file,import.meta.url),'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
   let body='';
   function visit(node: ts.Node) {
@@ -143,7 +143,7 @@ function checkoutHarness(storage=new Map<string,string>(), online=true, retire=(
   let settle!: (value: unknown)=>void;
   const response=new Promise(resolve=>settle=resolve);
   const item:CartItem={id:'line',quantity:1,product:{id:'coffee',name:'Coffee',price:60,category:'Bebidas'}};
-  const checkoutKey={current:'test-user'}, binding={current:{requestId:()=>crypto.randomUUID(),complete:retire}};
+  const checkoutKey={current:'test-user'}, binding={current:{requestId:()=>crypto.randomUUID(),complete:retire,retireRequest:retire}};
   const fn=handler('processCheckout',{
     checkoutInFlight:{current:false},checkoutReviewKey:checkoutKey,pagerNumber,
     cartDraft:binding,draftError:null,customerRestoring:false,customerId:null,
@@ -157,6 +157,37 @@ function checkoutHarness(storage=new Map<string,string>(), online=true, retire=(
   });
   return {fn,storage,alerts,checkoutKey,binding,requests,reply:(value:unknown)=>{laterResponse=value;},get calls(){return calls;},get successful(){return successful;},settle};
 }
+
+test('parking leaves the active checkout intact until the matching server record is acknowledged, without clearing a phone order’s separate cart',async()=>{
+  for (const phone of [false,true]) {
+    const requestId='clip-pending', storage=new Map<string,string>();
+    const review={requestId,provider:'clip' as const,total:60,startedAt:'now',payload:phone?{phone_order_id:'phone'}:{pager_number:12}};
+    const order:string[]=[];
+    storage.set('test-user',JSON.stringify(review));
+    let succeed=false;
+    const park=handler('parkClip',{
+      checkoutReview:review,checkoutReviewKey:{current:'test-user'},checkoutInFlight:{current:false},
+      cartDraft:{current:{retireRequest:(id:string)=>{assert.equal(id,requestId);order.push('retired draft');}}},
+      setActiveCustomer:()=>{},useCartStore:{getState:()=>({customerId:null})},
+      locallyParkedClipIds:{current:new Set<string>()},
+      localStorage:{getItem:(key:string)=>storage.get(key)??null,removeItem:(key:string)=>{order.push('removed checkout');storage.delete(key);}},
+      supabase:{rpc:async(name:string,args:unknown)=>{
+        assert.equal(name,'pos_clip_park');assert.deepEqual(args,{p_request:requestId});
+        return {data:succeed,error:null};
+      }},
+      setParkedClips:(apply:(items:unknown[])=>{requestId:string;blocksCard:boolean}[])=>{
+        const parked=apply([]);assert.equal(parked[0].requestId,requestId);assert.equal(parked[0].blocksCard,true);order.push('parked');
+      },
+      setShowCheckoutModal:()=>{},refreshParkedClip:{current:()=>order.push('refresh')},
+    });
+    await assert.rejects(park as ()=>Promise<unknown>,/no confirmó/);
+    assert.ok(storage.has('test-user'));assert.deepEqual(order,[]);
+    succeed=true;
+    await park();
+    assert.equal(storage.has('test-user'),false);
+    assert.deepEqual(order,[...(phone?[]:['retired draft']),'removed checkout','parked','refresh']);
+  }
+});
 
 test('unknown SQL completion keeps checkout recovery and reuses its original identity instead of charging a new sale',async()=>{
   for(const code of ['08006','08007','40003','PGRST002']){
@@ -220,7 +251,7 @@ test('a checkout response arriving after cashier switch only retires its origina
   let retiredA=0,retiredB=0;
   const h=checkoutHarness(undefined,true,()=>{retiredA++;}); const run=h.fn();
   assert.equal(h.calls,1); h.checkoutKey.current='cashier-b';
-  h.binding.current={requestId:()=>crypto.randomUUID(),complete:()=>{retiredB++;}};
+  h.binding.current={requestId:()=>crypto.randomUUID(),complete:()=>{retiredB++;},retireRequest:()=>{retiredB++;}};
   h.storage.set('cashier-b','B pending request');
   h.settle({data:{id:'order-a',ticket_number:12,total:60,items:[],status:'completed',pager_number:1},error:null}); await run;
   assert.equal(retiredA,1);assert.equal(retiredB,0);assert.equal(h.storage.has('test-user'),false);
@@ -325,7 +356,7 @@ test('discard never clears a request until the database confirms abandonment',as
     const fn=handler('handleDiscardCheckout',{
       checkoutInFlight:{current:false},checkoutReview:{requestId:'pending'},confirm:()=>true,setIsProcessingCheckout:()=>{},
       supabase:{rpc:async(name:string)=>{assert.equal(name,'pos_abandon_checkout');return {error:failed?{message:'La venta existe'}:null};}},
-      localStorage:{removeItem:()=>{cleared=true;}},checkoutReviewKey:{current:'test'},setCheckoutReview:()=>{},clearCart:()=>{},setShowCheckoutModal:()=>{},alert:()=>{},
+      localStorage:{getItem:()=>JSON.stringify({requestId:'pending',total:50,startedAt:'now'}),removeItem:()=>{cleared=true;}},checkoutReviewKey:{current:'test'},setCheckoutReview:()=>{},clearCart:()=>{},setShowCheckoutModal:()=>{},alert:()=>{},
       cartDraft:{current:null},
     });
     await fn();assert.equal(cleared,!failed);

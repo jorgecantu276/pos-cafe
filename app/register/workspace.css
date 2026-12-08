@@ -156,7 +156,7 @@
 .workspace-dialog textarea{resize:vertical}
 .workspace-dialog label{font-size:14px;display:block;font-weight:500;color:#516079}
 .workspace-dialog label>input{margin-top:7px}
-.workspace-dialog>footer{display:flex;gap:12px;justify-content:flex-end;align-items:center;padding:14px 24px;border-top:1px solid #edf0f5;position:sticky;bottom:0;background:#fff;z-index:2}
+.workspace-dialog>footer,.caja-payment-stage>footer{display:flex;gap:12px;justify-content:flex-end;align-items:center;padding:14px 24px;border-top:1px solid #edf0f5;position:sticky;bottom:0;background:#fff;z-index:2}
 .pos-shift-closed>footer{flex-wrap:wrap}
 .workspace-dialog .workspace-primary{min-height:58px;background:var(--ui-accent,#0066cc);border-color:var(--ui-accent,#0066cc);border-radius:15px;color:#fff;min-width:200px;font-size:17px;box-shadow:0 3px 9px #007aff10}
 .workspace-dialog .workspace-primary:active:not(:disabled){background:#0066da}
@@ -246,11 +246,14 @@
 .workspace-checkout-summary>div{display:flex;align-items:baseline;gap:16px;min-width:0;flex:1}
 .workspace-checkout-summary>div>span{font-size:14px;color:#626d7e}
 .workspace-checkout-summary strong{font-size:36px;font-weight:700;letter-spacing:-1px;font-variant-numeric:tabular-nums}
-.workspace-checkout>footer .workspace-change{margin-right:auto;flex:1;max-width:430px}
+.workspace-checkout>footer .workspace-change,.workspace-checkout .caja-payment-stage>footer .workspace-change{margin-right:auto;flex:1;max-width:430px}
 .workspace-checkout-summary select{font:inherit;min-height:52px;padding:10px 12px;border:1px solid #e2e7ee;border-radius:12px;background:#fff;width:auto;flex-shrink:0}
 .workspace-payment-methods{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;margin-bottom:18px;background:#eef1f6;padding:5px;border-radius:15px}
 .workspace-payment-methods button{min-height:52px;border-color:transparent;background:transparent;border-radius:11px;font-size:15px;color:#52627a}
 .workspace-payment-methods button[aria-pressed=true]{background:#fff;color:#0069dd;border-color:#e4e9f1;box-shadow:0 2px 5px #2335520d}
+.workspace-payment-choice:has(.workspace-manual-card){margin-bottom:18px;background:#f4f7fb;border-radius:15px;padding:0 5px 5px}
+.workspace-payment-choice:has(.workspace-manual-card) .workspace-payment-methods{margin:0 -5px 4px;border-radius:15px 15px 9px 9px}
+.workspace-checkout .workspace-manual-card{width:100%;min-height:44px;padding:8px 12px;color:#0069dd;background:#fff;border-color:#e4e9f1;font-size:14px}
 .workspace-cash-grid{display:grid;grid-template-columns:1fr 1fr;gap:24px}
 .workspace-cash-grid section>label{margin-bottom:10px}
 .workspace-cash-grid section>button{width:100%;margin:2px 0 12px;color:#0069dd;background:#edf5ff;border-color:#e5efff;font-size:15px}
@@ -287,7 +290,7 @@
 .workspace-sale{width:440px}
 .workspace-sale-total{font-size:34px;font-weight:700;letter-spacing:-.9px;font-variant-numeric:tabular-nums;margin:8px 0 16px}
 .workspace-sale .workspace-tools-list{padding:0}
-.workspace-sale>footer>.workspace-primary{width:100%}
+.workspace-sale>footer>.workspace-primary,.workspace-sale .caja-payment-stage>footer>.workspace-primary{width:100%}
 /* Shared employee recovery forms keep their handlers and readable warnings. */
 .pos-workspace>.fixed{backdrop-filter:none!important;background:#1c2d4b59!important}
 .pos-workspace>.fixed>div{border-radius:24px!important;border:1px solid #e3e8ef;box-shadow:0 20px 60px #14233f29!important;max-height:calc(100dvh - 28px);overflow:auto}
@@ -341,6 +344,40 @@
 .pos-pager-dialog footer button{width:100%;font-size:16px}
 .pos-pager-dialog :focus-visible{outline:3px solid #0066cc;outline-offset:2px}
 .pos-clip-status{padding:12px 0;font-size:15px;line-height:1.5}
+.caja-clip-indicator{display:flex;align-items:center;gap:13px;flex:none;min-height:64px;padding:10px 14px;margin:0 0 8px;border:1px solid #e2e7ee;border-radius:16px;background:#f6f8fb;color:#172033}
+.workspace-order:has(>.caja-clip-indicator){grid-template-rows:auto 68px 56px minmax(0,1fr) auto}
+.workspace-order>.caja-clip-indicator{margin:10px 12px 0}
+.caja-clip-indicator div{display:flex;flex-direction:column;gap:2px;line-height:1.15}
+.caja-clip-indicator strong{font-size:22px;letter-spacing:-.4px}
+.caja-clip-indicator [role=status]{font-size:14px;font-weight:650}
+.caja-clip-light{width:19px;height:19px;flex:none;border-radius:50%;background:#64748b;box-shadow:0 0 0 4px #e2e8f0}
+.caja-clip-indicator[data-state=ready]{background:#eef8f2;border-color:#cce8d6}
+.caja-clip-indicator[data-state=ready] .caja-clip-light{background:#16854a;box-shadow:0 0 0 4px #cee9d9}
+.caja-clip-indicator[data-state=manual]{background:#fff3f2;border-color:#f1d2cf}
+.caja-clip-indicator[data-state=manual] .caja-clip-light{background:#c53232;box-shadow:0 0 0 4px #f8dad8}
+.caja-clip-indicator:is([data-state=busy],[data-state=unavailable]){background:#fff8eb;border-color:#f2deb3}
+.caja-clip-indicator:is([data-state=busy],[data-state=unavailable]) .caja-clip-light{background:#a7610c;box-shadow:0 0 0 4px #f6e6c5}
+.prototype-topright .caja-clip-indicator{min-height:54px;margin:0}
+.prototype-topright .caja-clip-indicator [role=status]{display:block}
+.workspace-dialog.caja-clip-dialog{width:510px}
+.caja-clip-dialog .workspace-dialog-content{display:grid;gap:12px}
+.caja-clip-dialog .caja-clip-amount{font-size:clamp(33px,5vw,54px);font-weight:740;letter-spacing:-.04em;line-height:1.05;font-variant-numeric:tabular-nums}
+.caja-clip-dialog .caja-clip-actions{flex-wrap:wrap}
+.caja-clip-dialog .caja-clip-actions:empty{display:none}
+.caja-clip-dialog .caja-clip-actions>button{flex:1 1 175px;min-height:48px;white-space:normal}
+.caja-payment-dialog>header{min-height:68px}
+.caja-payment-dialog h2[tabindex="-1"]:focus{outline:none}
+.caja-payment-viewport{overflow:clip}
+.caja-payment-dialog .caja-clip-content{min-height:285px;align-content:start}
+@media(max-height:600px){
+  .caja-payment-dialog>header{min-height:62px}
+  .caja-payment-stage>footer{padding:10px 20px}
+}
+@media(max-height:460px){.caja-payment-dialog .caja-clip-content{min-height:0}}
+@media(prefers-reduced-motion:no-preference){
+  .workspace-dialog.caja-payment-dialog[open]{transition:width 220ms cubic-bezier(.22,1,.36,1)!important}
+  .caja-payment-dialog .caja-payment-viewport{transition:height 220ms cubic-bezier(.22,1,.36,1)!important}
+}
 .pos-closing-dialog[open]{display:flex;flex-direction:column;width:1000px;height:min(780px,calc(100dvh - 28px));overflow:hidden}
 .pos-closing-dialog>header,.pos-closing-dialog>footer{flex-shrink:0;position:static}
 .pos-closing-main{display:grid;grid-template-columns:280px minmax(0,1fr);flex:1;min-height:0}

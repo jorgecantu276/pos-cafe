@@ -39,7 +39,8 @@ export interface SavedOrder {
   change_mxn: number;
 }
 export interface CheckoutReview {
-  provider?: 'clip';
+  provider?: 'clip' | 'clip-manual';
+  clipMode?: 'manual';
   startedAt: string;
   total: number;
   orderId?: string;
@@ -61,7 +62,8 @@ export function readCheckoutReview(raw: string | null): CheckoutReview | null {
   const value: unknown = JSON.parse(raw);
   if (!value || typeof value !== 'object' || !('startedAt' in value) || typeof value.startedAt !== 'string'
     || !('total' in value) || typeof value.total !== 'number' || !Number.isFinite(value.total)
-    || ('provider' in value && value.provider !== 'clip')) throw new Error('No se pudo abrir la venta pendiente. Pide ayuda al responsable antes de cobrar.');
+    || ('provider' in value && value.provider !== 'clip' && value.provider !== 'clip-manual')
+    || ('clipMode' in value && (value.clipMode !== 'manual' || !('provider' in value)))) throw new Error('No se pudo abrir la venta pendiente. Pide ayuda al responsable antes de cobrar.');
   return value as CheckoutReview;
 }
 export function checkoutPayload(items: readonly CartItem[], fields: Omit<CheckoutPayload, 'items'>, requiresPager = true): CheckoutPayload {
@@ -76,17 +78,21 @@ export function checkoutPayload(items: readonly CartItem[], fields: Omit<Checkou
     extra_ids: (i.product.displayExtras ?? []).map(e => e.id!), note: i.product.note?.trim() || '' })) };
 }
 // Exactly one RPC; prices, points and order writes remain server-authoritative.
-export async function executeCheckout(client: Pick<SupabaseClient, 'rpc'>, pending: CheckoutReview, timeoutMs = 12_000): Promise<SavedOrder> {
+export async function executeCheckout(client: Pick<SupabaseClient, 'rpc'>, pending: CheckoutReview, timeoutMs = 12_000, allowClipStart = true): Promise<SavedOrder> {
   if (!pending.requestId || !pending.payload) throw new Error('Esta venta necesita revisión del responsable. No vuelvas a cobrar.');
   if (pending.provider === 'clip') {
     const signal = AbortSignal.timeout(timeoutMs + 12_000);
     // Recovery reads first: a completed payment stays recoverable even if CLIP is disabled later.
     const lookup = await withDeadline(() => fetch(`/api/payments/clip?request=${encodeURIComponent(pending.requestId!)}`, {cache:'no-store',signal}), {signal});
+    const start = () => withDeadline(() => fetch('/api/payments/clip', {
+      method:'POST',signal,headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({requestId:pending.requestId,payload:pending.payload,mode:pending.clipMode}),
+    }), {signal});
     let response = lookup;
-    if (lookup.status === 404) response = await withDeadline(() => fetch('/api/payments/clip', {method:'POST',signal,headers:{'Content-Type':'application/json'},body:JSON.stringify({requestId:pending.requestId,payload:pending.payload})}), {signal});
-    else if (lookup.ok) {
+    if (lookup.status === 404 && allowClipStart) response = await start();
+    else if (lookup.ok && allowClipStart) {
       const existing = await withDeadline(() => lookup.clone().json(), {signal});
-      if (existing.state === 'prepared') response = await withDeadline(() => fetch('/api/payments/clip', {method:'POST',signal,headers:{'Content-Type':'application/json'},body:JSON.stringify({requestId:pending.requestId,payload:pending.payload})}), {signal});
+      if (existing.state === 'prepared' && existing.requestId === pending.requestId) response = await start();
     }
     const reply = await withDeadline(() => response.json(), {signal});
     if (!response.ok && reply.notSent === true) throw new CheckoutRejected(reply.error || 'Revisa el pedido antes de enviar a CLIP.');
@@ -98,7 +104,9 @@ export async function executeCheckout(client: Pick<SupabaseClient, 'rpc'>, pendi
     if (pending.payload.phone_order_id && order.phone_order_id !== pending.payload.phone_order_id) throw new ClipPaymentPending('No se confirmó el pedido por teléfono. No vuelvas a cobrar.');
     return order as SavedOrder;
   }
-  const { data, error } = await withDeadline(() => client.rpc('pos_checkout', { p_request: pending.requestId, p_payload: pending.payload }), { timeoutMs });
+  const { data, error } = await withDeadline(() => pending.provider === 'clip-manual'
+    ? client.rpc('pos_clip_record_manual', { p_request: pending.requestId })
+    : client.rpc('pos_checkout', { p_request: pending.requestId, p_payload: pending.payload }), { timeoutMs });
   if (error) {
     // Only a known rejection can retire the request. A SQLSTATE describing a
     // lost connection or unknown completion still needs exact-identity recovery.
@@ -106,6 +114,8 @@ export async function executeCheckout(client: Pick<SupabaseClient, 'rpc'>, pendi
     throw new Error(error.message);
   }
   if (!data?.id || data.ticket_number == null || !Array.isArray(data.items) || !Number.isFinite(data.total)) throw new Error('No se confirmó la venta. Compruébala antes de volver a cobrar.');
+  if (pending.provider === 'clip-manual' && (data.total !== pending.total || data.payment_method !== 'tarjeta'))
+    throw new Error('No se confirmó el comprobante del pago manual. No vuelvas a cobrar.');
   if (pending.payload.pager_number != null && data.pager_number !== pending.payload.pager_number) throw new Error('No se confirmó el control de entrega. Comprueba la venta antes de volver a cobrar.');
   if (pending.payload.phone_order_id && data.phone_order_id !== pending.payload.phone_order_id) throw new Error('No se confirmó el pedido por teléfono. No vuelvas a cobrar.');
   return data as SavedOrder;

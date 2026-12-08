@@ -88,6 +88,35 @@ function updatePrinting(document: Document) {
   assert.ok(button); return button;
 }
 
+test('an order recovered while another ticket is sending still enters the desktop journal', async () => {
+  const first=randomUUID(), recovered=randomUUID(), key='compact-print:cashier';
+  const sent:string[]=[], journaled:string[]=[];
+  let finishFirst!:()=>void, firstPending!:()=>void;
+  const holdFirst=new Promise<void>(resolve=>{finishFirst=resolve;});
+  const firstStarted=new Promise<void>(resolve=>{firstPending=resolve;});
+  await withPrintStatus(async (_url,options)=>{
+    if(options?.method!=='POST') return Response.json({mode:'mock',jobs:[]});
+    const {orderId}=JSON.parse(options.body as string);
+    sent.push(orderId);
+    if(orderId===first){firstPending();await holdFirst;}
+    return Response.json({mode:'mock',jobs:[{orderId}],expectedCopies:1});
+  },async(document,storage)=>{
+    const window=document.defaultView!;
+    window.addEventListener('pos-print-journaled',event=>journaled.push((event as CustomEvent).detail.orderId));
+    rememberSalePrint(storage,key,{id:first,ticket_number:41});
+    await act(async()=>{updatePrinting(document).click();await firstStarted;});
+    rememberSalePrint(storage,key,{id:recovered,ticket_number:42});
+    await act(async()=>{
+      window.dispatchEvent(new window.Event('pos-print-pending'));
+      finishFirst();
+    });
+    await act(async()=>{await new Promise(resolve=>setTimeout(resolve,5200));});
+    assert.deepEqual(sent,[first,recovered]);
+    assert.deepEqual(journaled,[first,recovered]);
+    assert.deepEqual(pendingSalePrints(storage,key),[]);
+  });
+});
+
 test('mixed sale retires its three-copy outbox and retries only the grouped dessert preparation',async()=>{
   const orderId=randomUUID(),bodies:unknown[]=[],jobs:SalePrintJob[]=[];
   await withPrintStatus(async (_url,options)=>{

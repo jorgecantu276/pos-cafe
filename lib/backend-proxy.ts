@@ -8,6 +8,8 @@ const browserRpcs = new Set([
   'pos_smoothies_special', 'pos_set_smoothies_special', 'pos_smoothies_opening_plan', 'pos_count_smoothies_opening',
   'pos_smoothies_recipes', 'pos_smoothies_recipe_trials', 'pos_save_smoothies_recipe_trial', 'pos_publish_smoothies_recipe', 'pos_save_smoothies_extra',
   'pos_login_profiles', 'get_register_shortcuts', 'pos_set_register_shortcuts',
+  'pos_clip_resume', 'pos_clip_park', 'pos_clip_parked', 'pos_clip_ack_parked',
+  'pos_clip_manual_handoff', 'pos_clip_record_manual', 'pos_clip_record_parked_cash', 'pos_clip_return_unpaid',
   'pos_checkout', 'pos_abandon_checkout', 'pos_open_shift', 'pos_shift_summary', 'pos_shift_expenses', 'pos_close_shift', 'pos_closed_shift',
   'pos_search_customers', 'pos_enroll_customer', 'pos_edit_customer', 'pos_customer_report', 'pos_customer_history',
   'pos_cancel_sale', 'pos_recent_tickets', 'pos_sales_report', 'pos_shift_history',

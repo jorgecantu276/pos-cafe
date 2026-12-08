@@ -1,43 +1,63 @@
-# CLIP integration and recovery
+# CLIP Total 3 integration
 
-Preserve the current accepted provider configuration of each installation. The owner reports Café's terminal works; old OFF/placeholder observations do not authorize disabling it. A fresh installation starts disabled until its actual merchant/device/credentials and acceptance are established. Tests and previews always use a simulated provider with a separate synthetic backend.
-
-## Activation and cancellation boundary
-
-Configuration-ready, HTTP 200, request registration and reader delivery are different observations. Confirm read-only reader availability and the accepted provider/device contract before any separately authorized live test. Do not recreate the historical production-connected test that blocked normal checkout.
-
-Authenticated GET recovery accepts omitted/null `amount_paid` and `tip_amount`
-only for exact `CANCELED` or `REJECTED`, with matching original provider ID,
-reference and quoted amount, complete transaction detail and no paid transaction.
-Explicit nonzero/malformed money, incomplete detail, unknown transaction states
-or approval evidence retain the original pending request. Approved payments keep
-all existing amount/currency/device/transaction/refund checks. Recovery never
-sends another provider POST and remains available while automatic charging is off.
-
-Use the provider simulator and a separate synthetic backend, accounts, retained
-state and request/lock domain for tests. Another port, browser or simulated
-printer does not isolate a production-connected window. Never reproduce a
-cancellation failure against customer records.
+The café uses Clip Total 3. Use the exact API serial registered for this client before enabling automatic payments. Automatic payment remains OFF with the supplied placeholder. Until activation, Tarjeta uses **Pago aprobado por terminal**. Local tests and previews use simulated Clip responses.
 
 ## Setup
 
 1. Have CLIP provision its PinPad application on the terminal. Sign into the café's own CLIP account and keep PinPad open and connected. The owner manages account verification and production credentials.
-2. Verify the complete retained migration contract of the exact package against the explicit client backend. Apply necessary forward SQL only through deliberate reviewed maintenance with backup and recovery; this document does not establish current applied migrations. Do not use the historical development target.
+2. For this candidate, apply the retained migrations through `202612080033_clip_terminal_cancellation.sql` to the explicitly authorized client backend after verifying them on an isolated database. Migrations 027–033 cover terminal availability, manual fallback, recovery and parked orders. Confirm the installed baseline and migration history during the separate release procedure.
 3. Deploy ONLY the callback function to that same client project: `supabase functions deploy clip-webhook --project-ref <CLIENT_PROJECT_REF> --no-verify-jwt`. This endpoint intentionally receives CLIP's unauthenticated callbacks. Each attempt has a private random nonce; a callback only stores an identity hint. It cannot approve a sale. The Edge Function uses Supabase's provided `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY`; it does not need the CLIP token.
-4. Keep the CLIP Basic token in a private file outside the release directory. Start from `clip-token.example.txt`; replace its placeholder locally, never in Git. In the café's private launcher JSON configure `ClipTokenFile` with its absolute path, `ClipSerial` with the terminal's API serial, and retain the client `SupabaseServiceRoleKey`. The configured serial must match the registered device for that client; do not copy a serial from an example. Never use `NEXT_PUBLIC` for the token.
-5. After the activation qualification above and the separately authorized site/provider acceptance, set `ClipEnabled: true` and restart the launcher through the qualified release procedure. Function/PinPad registration alone is insufficient. The callback address is derived as `https://<client-project>.supabase.co/functions/v1/clip-webhook`; `ClipWebhookUrl` is an optional public HTTPS override. The launcher hashes the token into its instance configuration identity without printing it. Environment-based launches may use `config/clip.env.example` instead.
+4. Keep the CLIP Basic token in a private file outside the release directory. Start from `clip-token.example.txt`; replace its placeholder locally, never in Git. In the café's private launcher JSON configure `ClipTokenFile` with its absolute path, `ClipSerial` with the terminal's API serial, and retain the client `SupabaseServiceRoleKey`. Match the entire PinPad serial returned by Clip to the configured serial. Never use `NEXT_PUBLIC` for the token.
+5. Once the function and PinPad registration are ready, set `ClipEnabled: true` and restart the launcher. The callback address is derived as `https://<client-project>.supabase.co/functions/v1/clip-webhook`; `ClipWebhookUrl` is an optional public HTTPS override. The launcher hashes the token into its instance configuration identity without printing it. Environment-based launches may use `config/clip.env.example` instead.
 
 Keep `ClipEnabled: false` initially. Missing/placeholder credentials cannot enable automatic checkout. Disabling automatic payment later does not abandon existing requests: authenticated GET recovery still settles an already approved payment when the token remains available.
+
+Before using a build with the terminal availability check, apply `202612050027_clip_terminal_readiness.sql` to the intended backend through reviewed maintenance. The migration adds the service-only operation needed to release a request rejected before dispatch.
 
 ## Payment and recovery
 
 The existing checkout identity is saved locally before I/O. The database validates the actor, shift, catalog, modifiers, total and pager, then stores an immutable quote WITHOUT a sale or loyalty award. The service claims the intent in PostgreSQL before the one provider POST. Only one unresolved attempt is allowed per cashier and terminal. Prices, preparation, customer name, exchange rate and pager remain frozen while the customer pays.
+
+Before claiming a request, the server checks that Clip reports the configured serial as `active`. If the check fails, the request is retired only if it is still unclaimed. Caja opens the existing manual card flow during an active checkout once the original attempt is verified as unpaid. In a recovered session, staff can review the payment and choose **Cobrar en Clip** or **Ya pagó con tarjeta**. Requests already sent use the normal payment-status recovery even when the reader is offline. Caja only confirms a cancellation automatically when the authenticated detail verifies that there was no payment.
 
 The POS queries the same payment automatically. A CLIP webhook is a hint; an authenticated provider GET must verify reference, amount paid, currency, zero tips/refunds, device, approval and one transaction before service-only SQL creates the sale and awards points atomically. Repeated/concurrent settlement returns the saved receipt. The cashier then uses the existing durable two-copy print dispatch. The callback never prints and never fabricates a successful sale.
 
 If the POST acknowledgment is lost, no automatic POST retry is permitted: CLIP's documented reference field does not promise creation idempotency. A late nonce-protected webhook can recover the missing provider ID. If it never arrives, the owner opens Configuración → Terminal CLIP and verifies the provider's `pinpad-…` identifier. That action only looks up CLIP; its reference/amount/device must match. Unknown or partial results remain blocked; do not charge again to compensate. The backend also blocks closing/handoff and ordinary checkout/abandonment while an unresolved payment exists. A verified cancellation/rejection with zero paid amount, or the specifically documented unavailable-device error, permits abandoning the failed request. Canceling a saved POS sale does not refund CLIP; existing cancellation warnings remain.
 
 The integration deliberately disables split payments, tips, installments, DCC and terminal-side retries. Browser roles cannot write approvals, access the journal/nonces or call settlement functions. Provider/card detail is verified transiently and reduced to reference, amounts, terminal and transaction ID; raw card data and the token are not stored or returned. The dynamic encrypted business backup includes payment records and webhook hints.
+
+## Caja recovery and terminal operation
+
+Builds with the expanded recovery require migrations 027–033 on the same backend. Apply them only through the separately authorized Café release. PinPad stays open, signed into the same business account as the production credentials. Use stable Wi-Fi, keep the reader powered, and set its screen timeout to **Nunca**. A red indicator means Clip reports the configured reader as inactive or its reported lease expired. Close PinPad by swiping up on the terminal, then reopen it and wait for green. The visible Caja polls at five-second intervals after each response, expires stale readings, rechecks on reconnect or returning to Caja, and checks availability again before dispatch. A pending payment or unconfirmed connection is amber.
+
+- **Manual card payment.** **Cobrar en Clip** is available for a new order even when Clip is green. Caja locks the quote and holds inventory, then shows the amount to enter in the regular Clip app. Press **Pago aprobado por terminal** after seeing approval. Reopen PinPad afterward for automatic payments. If interrupted, check the terminal's history before acting. A regular Clip app charge has no PinPad webhook.
+- **Timeout, 504, or acceptance without an amount on the reader.** An HTTP acknowledgment is registration of the intent. Caja keeps the original attempt and checks its status on reconnect. **Guardar y seguir** is available while PinPad is processing, so another customer can pay in cash. If the amount is already on PinPad, the cashier cancels there and waits for Caja to verify the outcome. A missing amount or expired reader alone does not release the original attempt.
+- **Cancellation before presenting the card.** For an eligible cancellation or pause, choose **No pasaron la tarjeta** only if the card was never swiped, inserted, or tapped. Caja checks the same payment again. If it closed without a charge, choose **Cobrar en Clip** or **Volver al pedido**. Choose **Sí o no sé** if the card was presented or you are unsure. If the API does not answer, **Pago cancelado en terminal** requires staff to have seen that exact payment cancel and to be certain no card was presented. Caja records the confirmation and keeps any contrary provider result in review.
+- **Missing ID and notification.** In **Administración → Terminal Clip**, use the original PinPad ID if available. Otherwise the owner can contact Clip with the exact `pos-…` reference. Only after Clip confirms both zero capture and no active intent, enter the support case in Caja's admin page. This retires that attempt, saves the owner and support case in the payment journal, and lets the cashier return to the order on the same screen.
+- **Pilot acceptance.** After an authorized setup, verify the exact serial, delivery to PinPad, approval, folio, ticket, reconciliation and return to green. Repeat after idle, after a disconnected reader rejoins Wi-Fi, and across cashier handoff. At payments 50 and 100, compare Clip and POS totals and folios and check pending attempts and duplicate charges before closing the shift.
+
+## Plan para recuperar pagos que se quedan esperando
+
+Caja decide según la evidencia del intento original. El foco indica si PinPad está disponible para recibir un pago nuevo. El estado del lector, el tiempo transcurrido y el cierre de la ventana son señales operativas. La decisión sobre el dinero depende del intento y su evidencia.
+
+| Lo que pasó | Qué debe permitir Caja | Condición para soltar el pedido |
+| --- | --- | --- |
+| El intento quedó preparado, venció el heartbeat antes del envío o Clip rechazó explícitamente la creación porque el lector estaba ocupado | Volver al pedido o elegir **Cobrar en Clip**. Si cayó el heartbeat, reabrir PinPad antes del próximo pago automático | El servidor demuestra que el intento nunca salió o que Clip nunca lo aceptó. |
+| PinPad quedó esperando, se apagó, perdió conexión o volvió a su pantalla inicial | Mostrar **Revisar pago**. Si el cobro sigue visible, cancelar en PinPad. Si Clip todavía informa que está pendiente de entrega, ofrecer cancelación por el ID exacto | Consultar de nuevo el mismo ID y esperar un resultado verificable, incluso después de recibir confirmación de la solicitud de cancelación. |
+| Cancelación o rechazo definitivos, lectura fallida o tarjeta declinada | Si el intento quedó sin cargo, volver al pedido o abrir **Cobrar en Clip**. Si ya pagaron en la app normal, usar **Ya pagó con tarjeta** | Detalle coherente que comprueba cero, o un caso específico validado como el rechazo de lectura de chip observado. La confirmación de que jamás se presentó la tarjeta aplica únicamente a la cancelación sin detalle ya soportada por Caja. |
+| Se perdió la respuesta al envío, Clip devuelve 404/429/5xx, falta el postback, se repite o llega fuera de orden, o se recarga Caja | Recuperar el intento original con su referencia o ID y volver a consultar con pausas progresivas. Una vez que la espera amerite intervención, mostrar un mensaje accionable y la referencia para soporte | El postback ayuda a encontrar el ID. Una consulta autenticada valida el resultado. Un 404 o una espera larga dejan el resultado en revisión. |
+| Código nuevo, datos faltantes o contradictorios, importe o identificación distintos, pago parcial, dividido o reembolsado | Pasar a **Necesita revisión**, con referencia, importe y última consulta. La persona encargada concilia con Clip y documenta la resolución | Confirmación verificable para ese mismo intento. Ampliar los casos automáticos por código solo cuando la evidencia demuestre que el intento terminó y quedó sin cargo. |
+| Clip aprobó y Caja perdió conexión, quedó sin folio o no salió el ticket | Recuperar el mismo intento y registrar la venta una sola vez. Si ya hay folio, mostrarlo y recuperar la impresión según el estado del trabajo | Una venta por intento. Si la impresora pudo haber recibido el trabajo, el operador verifica el papel antes de pedir otra copia. |
+
+Las migraciones 031 y 032 permiten **Guardar y seguir** aunque un cobro siga incierto. Caja guarda la separación en el servidor antes de abrir el carrito nuevo. El pedido anterior conserva su importe, artículos, control, reserva de inventario e identidad Clip. En el mismo turno se pueden cobrar otros pedidos en efectivo. El servidor impide otro envío a la misma terminal y cualquier cobro alternativo sobre el pedido original mientras el resultado siga incierto.
+
+Caja consulta los pedidos apartados mientras está abierta. Si confirma una aprobación, recupera el folio original y usa el diario de impresión de siempre. Si confirma que PinPad terminó sin cargo, la acción principal es **Cobrar en Clip**. También puede registrar un pago manual ya hecho. **Registrar efectivo recibido** es opcional y registra el importe exacto del pedido, si el cliente ya eligió pagar en pesos. El intento `TX-CANCELLED-BY-PAUSE` requiere que el cajero confirme que nunca se presentó tarjeta y que una consulta autenticada del mismo intento carezca de señales de cargo. Un código desconocido o un monto contradictorio siguen abiertos para conciliación.
+
+El turno se mantiene abierto hasta resolver cada pedido apartado. Un reinicio del navegador recupera la lista del servidor. La aprobación y la impresión conservan la identidad del pedido incluso si otra ventana comprueba el pago al mismo tiempo. Si Windows deja una impresión incierta, Caja conserva el aviso en **Impresión**.
+
+Si cobrar por la app normal se vuelve necesario, conviene preparar el cobro manual en Caja primero para reservar el pedido y mostrar el importe. Cuando el cobro externo ya ocurrió, el registro todavía pasa por las validaciones existentes del turno, catálogo e inventario. Si alguna impide guardarlo, conservar el comprobante y pedir al responsable que concilie esa misma venta. El plan debe contemplar una salida para esa validación con el pedido y el importe originales.
+
+Probar la ampliación en secuencias de 100 ventas con fallas al inicio, a la mitad y al final. Inyectar doble clic, dos ventanas, caída de red, falta de respuesta, notificaciones atrasadas, aprobación después de una solicitud de cancelación y falla de impresión después de guardar el folio. Verificar una sola solicitud de cargo por intento, como máximo una venta y un folio por pago, recuperación sin reiniciar y bloqueo del segundo cobro mientras falte evidencia.
 
 ## Physical pager 1–30
 
