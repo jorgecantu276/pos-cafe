@@ -16,6 +16,7 @@ function cancellation(change: Record<string, unknown> = {}, attached = true, res
   const db = { rpc: async (name: string, args: Record<string, unknown>) => {
     assert.equal(args.p_request, request);
     assert.equal(args.p_actor, actor);
+    if ((name === 'pos_clip_lookup' || name === 'pos_clip_note_provider_payment')) return { data: true, error: null };
     if (name === 'pos_clip_get') return { data: structuredClone(payment), error: null };
     assert.equal(args.p_provider, provider);
     if (name === 'pos_clip_attach') { payment.provider_id = provider; payment.state = 'pending'; }

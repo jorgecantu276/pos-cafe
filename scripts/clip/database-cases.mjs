@@ -186,6 +186,7 @@ export async function clipDatabaseCases(db,connection,ids) {
   const integration=randomUUID(),integrationProvider='pinpad-'+randomUUID(),transaction=randomUUID();let posts=0;
   await rpc(cashier,'pos_clip_prepare',[integration,{...payload,pager_number:12}]);
   const databaseFor=client=>({rpc:async(name,args)=>{
+    if((name==='pos_clip_lookup'||name==='pos_clip_note_provider_payment'))return {data:true,error:null}; // This baseline runs before migration 033.
     assert.ok(['pos_clip_get','pos_clip_claim','pos_clip_fail_prepared','pos_clip_attach','pos_clip_settle','pos_clip_notify'].includes(name));
     const keys=Object.keys(args);assert.ok(keys.every(key=>/^p_[a-z_]+$/.test(key)));
     try {const result=await client.query(`select ${name}(${keys.map((key,index)=>key+'=> $'+(index+1)).join(',')}) result`,Object.values(args));return {data:result.rows[0].result,error:null};}

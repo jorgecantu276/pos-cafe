@@ -91,9 +91,17 @@ export async function clipTurnDatabaseCases(db, connection, ids) {
 
   for(let n=1;n<=100;n++){
     let request=await prepare();
-    fault=({1:'not_delivered',25:'expired',35:'busy',50:'lost_ack',60:'not_delivered',70:'gateway504',75:'lookup_503',85:'chip_unreadable',100:'not_delivered'})[n]??'';
+    fault=({1:'not_delivered',25:'expired',35:'busy',50:'lost_ack',60:'not_delivered',70:'gateway504',75:'lookup_503',85:'chip_unreadable',95:'not_delivered',100:'not_delivered'})[n]??'';
     let sale;
-    if(n===10){
+    if(n===45){
+      equal(await call(cashier,'pos_clip_park',request),true);
+      equal(await call(otherBrowser,'pos_clip_park',request),true);
+      equal((await call(service,'pos_clip_claim',request,ids.cashier,cfg.serial)).claimed,false);
+      equal((await gateway.start(request,ids.cashier)).state,'failed');
+      equal((await call(service,'pos_clip_get',request,ids.cashier)).evidence.preflight_failure,'parked_before_dispatch');
+      equal(posts.get(request),undefined);
+      equal(await call(otherBrowser,'pos_clip_resume'),null);
+    } else if(n===10){
       // The first database read after the claim fails. Clip must already have
       // received exactly one POST, and the next consultation recovers it.
       claimed=false;failReadAfterClaim=true;
@@ -156,7 +164,27 @@ export async function clipTurnDatabaseCases(db, connection, ids) {
       } else if(n===100) entries.get(request).status='COMPLETED';
     }
 
-    if(n===25 || n===35 || n===85){
+    if(n===25 || n===35 || n===45 || n===85 || n===95){
+      if(n===95){
+        equal((await gateway.status(request,ids.cashier,undefined,true,undefined,true)).state,'pending');
+        await denied(call(cashier,'pos_clip_confirm_terminal_cancel',request,ids.cashier,entries.get(request).id,randomUUID()));
+        fault='lookup_503';
+        equal((await gateway.status(request,ids.cashier)).state,'review');
+        const inFlightLookup=randomUUID();
+        equal(await call(service,'pos_clip_lookup',request,ids.cashier,inFlightLookup,true),true);
+        try {
+          equal((await gateway.status(request,ids.cashier,undefined,true,undefined,true)).state,'pending');
+          equal(await call(cashier,'pos_clip_manual_handoff',request,true),false);
+        } finally {
+          equal(await call(service,'pos_clip_lookup',request,ids.cashier,inFlightLookup,false),true);
+        }
+        equal((await gateway.status(request,ids.cashier,undefined,true,undefined,true)).state,'failed');
+        const {evidence}=await call(service,'pos_clip_get',request,ids.cashier);
+        equal(evidence.resolution,'operator_confirmed_terminal_cancel');
+        equal(evidence.resolved_by,ids.cashier);
+        equal(evidence.card_presented,false);
+        equal(evidence.terminal_canceled,true);
+      }
       if(n===85){
         equal(await call(cashier,'pos_clip_park',request),true);
         entries.get(request).status='REJECTED';
@@ -169,7 +197,7 @@ export async function clipTurnDatabaseCases(db, connection, ids) {
         equal((await row('select count(*)::int n from orders where register_id=$1',[register])).n,84+cashContinuations);
       }
       equal(await call(cashier,'pos_clip_manual_handoff',request,true),true);
-      equal((await call(otherBrowser,'pos_clip_resume'))?.requestId,n===85?undefined:request);
+      equal((await call(otherBrowser,'pos_clip_resume'))?.requestId,[45,85].includes(n)?undefined:request);
       if(n===85){
         const resumed=await recoveredGateway.status(request,ids.cashier);
         equal(resumed.state,'manual_pending');
@@ -182,7 +210,7 @@ export async function clipTurnDatabaseCases(db, connection, ids) {
       equal(await call(cashier,'pos_clip_record_manual',request),sale);
       equal(sale.items[0].product.price,50);
       await db.query('update products set price=50,is_active=true where id=$1',[product]);
-      equal(posts.get(request),n===25?undefined:1);
+      equal(posts.get(request),[25,45].includes(n)?undefined:1);
     } else if(n===50){
       equal((await recoveredGateway.status(request,ids.cashier)).state,'dispatching');
       equal(await call(otherBrowser,'pos_clip_resume'),null);
@@ -223,17 +251,25 @@ export async function clipTurnDatabaseCases(db, connection, ids) {
       equal((await call(otherBrowser,'pos_clip_resume')).requestId,request);
       equal(await call(cashier,'pos_clip_manual_handoff',request,true),false);
       fault='';
+      entries.get(request).status='APPROVED';
+      equal((await recoveredGateway.status(request,ids.cashier)).state,'review');
+      equal((await call(service,'pos_clip_get',request,ids.cashier)).evidence.provider_payment_seen,true);
+      fault='lookup_503';
+      equal((await recoveredGateway.status(request,ids.cashier,undefined,true,undefined,true)).state,'pending');
+      equal(await call(cashier,'pos_clip_manual_handoff',request,true),false);
+      fault='';
+      entries.get(request).status='COMPLETED';
       equal((await recoveredGateway.status(request,ids.cashier)).state,'completed');
     }
 
     sale??=await finish(request).catch(error=>{throw new Error('Simulated payment '+n+' '+lastRpcError,{cause:error});});
     equal(sale.total,50);
     orders.add(sale.id);folios.add(sale.ticket_number);
-    if(continueWhileParked || n===85){
+    if(continueWhileParked || n===45 || n===85){
       const [completed]=await call(otherBrowser,'pos_clip_parked');
       equal(completed.state,'completed');
       equal(completed.order.id,sale.id);
-      equal(posts.get(request),1);
+      equal(posts.get(request),n===45?undefined:1);
       equal(await call(cashier,'pos_clip_ack_parked',request),true);
       equal(await call(otherBrowser,'pos_clip_ack_parked',request),true);
       equal(await call(otherBrowser,'pos_clip_park',request),true);

@@ -8,6 +8,7 @@ import ClipReaderStatus, { useClipReaderStatus } from '../app/register/ClipReade
 
 test('Caja shows the reader and guides manual recovery only after Clip reports failure', async () => {
   const dom = new JSDOM('<div id="root"></div>', {url:'http://localhost',pretendToBeVisual:true});
+  dom.window.confirm = () => true;
   const properties = new Map<string,PropertyDescriptor|undefined>();
   let state = 'review';
   let readerState = 'active';
@@ -21,7 +22,7 @@ test('Caja shows the reader and guides manual recovery only after Clip reports f
     fetch:async (url:string,init:RequestInit) => {
       if (init.method==='POST') {
         assert.equal(url,'/api/payments/clip');
-        assert.deepEqual(JSON.parse(init.body as string),{action:'confirm_canceled_before_card',requestId:'original'});
+        assert.deepEqual(JSON.parse(init.body as string),{action:'confirm_canceled_before_card',requestId:'original',terminalCanceled:true});
         confirmations++;
         return Response.json({requestId:'original',state:'canceled'});
       }
@@ -160,6 +161,15 @@ test('Caja shows the reader and guides manual recovery only after Clip reports f
     assert.match(host.textContent!,/Abre la app Clip/);
     assert.equal(handoffs,4);
     assert.equal(confirmations,2);
+    assert.equal(saves,2);
+
+    state='review';
+    await render('terminal-confirmation-offline',false,false,true);
+    assert.equal(button('Pago aprobado por terminal'),undefined);
+    await click(button('Pago cancelado en terminal')!);
+    assert.match(host.textContent!,/Abre la app Clip/);
+    assert.equal(handoffs,5);
+    assert.equal(confirmations,3);
     assert.equal(saves,2);
   } finally {
     await act(async()=>root.unmount());

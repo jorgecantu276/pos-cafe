@@ -13,6 +13,7 @@ function harness(options:{lost?:boolean;postStatus?: number;change?:Record<strin
   const payment={request_id:request,actor_id:actor,state:'prepared',provider_id:null as string|null,terminal_serial:'TESTSERIAL',webhook_key:randomUUID(),hints:[] as string[],quote:{total:50},result:null as unknown,evidence:null as unknown};
   let posts=0,settlements=0,checks=0,claims=0;
   const db={rpc:async(name:string,args:Record<string,unknown>)=>{
+    if((name==='pos_clip_lookup'||name==='pos_clip_note_provider_payment'))return {data:true,error:null};
     if(name==='pos_clip_get')return {data:structuredClone(payment),error:null};
     if(name==='pos_clip_claim'){claims++;const claimed=payment.state==='prepared';if(claimed)payment.state='dispatching';return {data:{claimed},error:null};}
     if(name==='pos_clip_fail_prepared'){

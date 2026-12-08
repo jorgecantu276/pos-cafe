@@ -39,7 +39,7 @@ export async function POST(request: Request) {
     const db = service(), gateway = new ClipGateway(db);
     if (body.action === 'cancel_unclaimed') return reply(await gateway.cancelUnclaimed(body.requestId,actor.id));
     if (body.action === 'confirm_canceled_before_card') {
-      const status = await gateway.status(body.requestId,actor.id,undefined,true);
+      const status = await gateway.status(body.requestId,actor.id,undefined,true,undefined,body.terminalCanceled === true);
       if (status.state !== 'canceled' && status.state !== 'failed') throw new AccessError('No se confirmó la cancelación sin cargo. Comprueba el mismo pago antes de continuar.',409);
       return reply(status);
     }

@@ -8,6 +8,7 @@ const readinessMessages = {
   terminal_not_active: 'La terminal CLIP no está activa. Abre PinPad en el lector y vuelve a intentar.',
   terminal_status_unavailable: 'No pudimos comprobar la terminal CLIP. Revisa la conexión y vuelve a intentar.',
   manual_selected: 'Caja no envió un cobro a PinPad.',
+  parked_before_dispatch: 'Caja no envió el cobro a PinPad. Puedes usar el cobro manual.',
   dispatch_deadline: 'Caja no envió el cobro a tiempo. Puedes usar el cobro manual.',
 };
 type ReadinessFailure = keyof typeof readinessMessages;
@@ -19,7 +20,7 @@ type Payment = {
   webhook_key: string; quote: {total:number}; hints: string[]; result: unknown;
   manual_started?: boolean;
   parked_at?: string | null;
-  evidence?: { preflight_failure?: ReadinessFailure; resolution?: string; status?: string; provider_rejection_code?: string } | null;
+  evidence?: { preflight_failure?: ReadinessFailure; resolution?: string; provider_payment_seen?: boolean; status?: string; provider_rejection_code?: string } | null;
 };
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export class ClipNotSent extends AccessError {
@@ -61,9 +62,10 @@ export class ClipGateway {
     }), { signal });
     // Never surface raw provider errors/headers (they may include credentials or card data).
     const text = await withDeadline(() => response.text(), { signal });
-    if (text.length > 100_000) throw new AccessError('Respuesta de CLIP no confirmada.', 502);
     let data: unknown;
-    try { data = JSON.parse(text); } catch { throw new AccessError('Respuesta de CLIP no confirmada.', 502); }
+    if (text.length <= 100_000) {
+      try { data = JSON.parse(text); } catch { /* An HTTP reply without usable evidence remains unconfirmed. */ }
+    }
     return { response, data };
   }
   private async provider(path: string, method = 'GET', body?: unknown) {
@@ -170,45 +172,77 @@ export class ClipGateway {
       && (data.serial_number_pos == null || data.serial_number_pos === p.terminal_serial);
   }
   async cancelUnclaimed(request: string, actor: string) {
-    const p = await this.read(request, actor);
-    const id = p.provider_id;
-    if (p.state !== 'pending' || !clipProviderId(id)) return this.status(request, actor);
-    let canceledBeforeDelivery = false;
-    try {
-      const current = await this.provider(`payment?pinpadRequestId=${encodeURIComponent(id)}`);
-      if (current.response.ok && current.data.status === 'PENDING' && this.matchesIntent(current.data,p,id)) {
-        const result = await this.requestProvider(`payment/${encodeURIComponent(id)}`,'DELETE',undefined,10_000);
-        canceledBeforeDelivery = result.response.status === 200
-          && (result.data as { pinpad_request_id?: unknown } | null)?.pinpad_request_id === id;
-      }
-    } catch { /* The terminal may have collected it; read the original outcome. */ }
-    return this.status(request,actor,undefined,false,undefined,canceledBeforeDelivery);
+    return this.status(request,actor,undefined,false,undefined,false,true);
   }
+
   async status(request: string, actor: string | null, candidate?: string, confirmedBeforeCard = false,
-    support?: { admin: string; confirmation: string }, canceledBeforeDelivery = false) {
+    support?: { admin: string; confirmation: string }, terminalCanceledByStaff = false, requestCancellation = false) {
     let p = await this.read(request, actor);
     if (['completed','failed','prepared'].includes(p.state)) return this.publicState(p);
-    const ids = p.provider_id ? [p.provider_id] : [...new Set([...(candidate ? [candidate] : []),...p.hints])].slice(0,1);
+    if (!p.provider_id && !candidate && !p.hints.length && !terminalCanceledByStaff) return this.publicState(p);
+    const lookupId = crypto.randomUUID();
+    const leaseArgs = {...this.args(p),p_lookup:lookupId};
+    if (!await clipRpc(this.db,'pos_clip_lookup',{...leaseArgs,p_begin:true}))
+      return this.publicState(await this.read(request,actor));
+    let finishedLookup = false;
+    try {
+      p = await this.read(request,actor);
+      const ids = p.provider_id ? [p.provider_id] : [...new Set([...(candidate ? [candidate] : []),...p.hints])].slice(0,1);
+      const result = await this.statusWithLookup(p,ids,lookupId,actor,confirmedBeforeCard,support,false,terminalCanceledByStaff,requestCancellation);
+      finishedLookup = true;
+      return result;
+    } finally {
+      if (finishedLookup) await clipRpc(this.db,'pos_clip_lookup',{...leaseArgs,p_begin:false});
+    }
+  }
+  private async statusWithLookup(p: Payment, ids: string[], lookupId: string, actor: string|null, confirmedBeforeCard: boolean,
+    support: {admin:string;confirmation:string}|undefined, canceledBeforeDelivery: boolean, terminalCanceledByStaff: boolean, requestCancellation: boolean):
+      Promise<ReturnType<ClipGateway['publicState']> & { canCancelUnclaimed?: boolean }> {
+    if (['completed','failed','prepared'].includes(p.state)) return this.publicState(p);
+    const request = p.request_id;
+    let providerSilent = ids.length === 0;
     for (const id of ids) {
       if (!clipProviderId(id)) continue;
+      let lookup: Awaited<ReturnType<ClipGateway['requestProvider']>>;
+      try { lookup = await this.requestProvider(`payment?pinpadRequestId=${encodeURIComponent(id)}`,'GET',undefined,10_000); }
+      catch { providerSilent = true; continue; }
+      const { response } = lookup;
+      if (!response.ok) {
+        providerSilent = [401,403,404,408,429].includes(response.status) || response.status >= 500;
+        continue;
+      }
+      if (!lookup.data || typeof lookup.data !== 'object' || Array.isArray(lookup.data)) continue;
+      const data = lookup.data as Record<string, unknown>;
+      if (data.pinpad_request_id !== id || data.reference !== `pos-${request}`) continue;
+      const detail = data.detail as {pages?:{total_results?:number;total?:number};results?:Record<string,unknown>[]} | undefined;
+      const results = detail?.results;
+      const paymentEvidence = ['COMPLETED','APPROVED'].includes(String(data.status)) ||
+        [data.amount_paid,data.paid_amount,data.captured_amount,data.amount_captured,data.amount_refunded].some(amount => Number(amount)>0) ||
+        (Array.isArray(results) && results.some(transaction =>
+          String(transaction?.status).toLowerCase()==='approved' || Number(transaction?.paid_amount)>0 || Number(transaction?.amount_refunded)>0));
+      if (paymentEvidence) await clipRpc(this.db,'pos_clip_note_provider_payment',{...this.args(p),p_provider:id});
       try {
-        const { response, data } = await this.provider(`payment?pinpadRequestId=${encodeURIComponent(id)}`);
-        if (!response.ok || !this.matchesIntent(data,p,id)) continue;
-        // Open intents may omit charged totals. An authenticated match is
-        // enough to recover the identity, but never enables another charge.
+        if (!this.matchesIntent(data,p,id)) continue;
         if (data.status === 'PENDING' || data.status === 'IN_PROCESS') {
           if (!p.provider_id) await clipRpc(this.db,'pos_clip_attach',{...this.args(p),p_provider:id});
-          const state = this.publicState(await this.read(request,actor));
-          return { ...state,canCancelUnclaimed:state.state === 'pending' && data.status === 'PENDING' };
+          p = await this.read(request,actor);
+          if (requestCancellation && !paymentEvidence && !p.evidence?.provider_payment_seen
+            && p.state === 'pending' && p.provider_id === id && data.status === 'PENDING') {
+            let canceled = false;
+            try {
+              const result = await this.requestProvider(`payment/${encodeURIComponent(id)}`,'DELETE',undefined,10_000);
+              canceled = result.response.status === 200 && (result.data as {pinpad_request_id?:unknown}|null)?.pinpad_request_id === id;
+            } catch { /* The terminal may have collected it; reconcile the original intent. */ }
+            return await this.statusWithLookup(p,[id],lookupId,actor,false,undefined,canceled,false,false);
+          }
+          return { ...this.publicState(p),canCancelUnclaimed:!paymentEvidence && !p.evidence?.provider_payment_seen && p.state === 'pending' && data.status === 'PENDING' };
         }
-        const detail = data.detail as {pages?:{total_results?:number;total?:number};results?:Record<string,unknown>[]} | undefined;
-        const results = detail?.results;
         const canceled = data.status === 'CANCELED' || data.status === 'REJECTED';
         // Clip may omit the totals on a cancellation. The complete detail must still establish zero paid.
         const paid = clipCents(canceled ? data.amount_paid ?? 0 : data.amount_paid);
         // Clip can omit the summary tip. Approval still requires one verified transaction with zero tip.
         const tip = clipCents(data.tip_amount ?? (canceled ? 0 : results?.[0]?.tip_amount));
-        if (tip !== 0) continue;
+        if (tip !== 0 || (canceled && (paymentEvidence || p.evidence?.provider_payment_seen))) continue;
         if (canceled && (paid !== 0 || clipCents(data.paid_amount ?? 0) !== 0
           || clipCents(data.captured_amount ?? 0) !== 0 || clipCents(data.amount_captured ?? 0) !== 0
           || clipCents(data.amount_refunded ?? 0) !== 0)) continue;
@@ -261,7 +295,11 @@ export class ClipGateway {
           await clipRpc(this.db, 'pos_clip_settle', { ...this.args(p),p_provider:id,p_outcome:'completed',p_evidence:{...evidence,transaction:transaction.transaction_id} });
         } else return this.publicState(p, 'review');
         return this.publicState(await this.read(request, actor));
-      } catch { /* Unknown/malformed/provider outage retains original payment and request. */ }
+      } catch { /* Unknown or malformed evidence retains the original intent. */ }
+    }
+    if (terminalCanceledByStaff && actor && providerSilent) {
+      await clipRpc(this.db,'pos_clip_confirm_terminal_cancel',{...this.args(p),p_provider:p.provider_id,p_lookup:lookupId});
+      return this.publicState(await this.read(request,actor));
     }
     return this.publicState(p, ids.length > 0 ? 'review' : undefined);
   }

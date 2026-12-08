@@ -93,11 +93,11 @@ export default function ClipPaymentStatus({requestId,total,manualOnly=false,auto
     catch { setActionError('No se confirmó. Revisa Clip antes de volver a cobrar.'); }
     finally { setChanging(false); }
   };
-  const confirmBeforeCardCancellation = async () => {
+  const confirmBeforeCardCancellation = async (terminalCanceled = false) => {
     const signal = AbortSignal.timeout(12_000);
     const response = await withDeadline(() => fetch('/api/payments/clip',{
       method:'POST',headers:{'Content-Type':'application/json'},signal,
-      body:JSON.stringify({action:'confirm_canceled_before_card',requestId}),
+      body:JSON.stringify({action:'confirm_canceled_before_card',requestId,...(terminalCanceled?{terminalCanceled:true}:{})}),
     }),{signal});
     const reply = await withDeadline(() => response.json(),{signal});
     if (!response.ok || reply.requestId !== requestId || !['canceled','failed'].includes(reply.state)) throw new Error();
@@ -128,12 +128,12 @@ export default function ClipPaymentStatus({requestId,total,manualOnly=false,auto
         {manual ? 'Cobro manual' : prepared ? 'Listo para cobrar' : retired ? 'Cobro cerrado' : canceled ? 'Pago cancelado' : confirmBeforeCard ? 'Revisa el pago' : canChooseManual ? chipUnreadable ? 'PinPad no leyó el chip' : 'Sin cobro' : state === 'failed' ? 'Abriendo cobro manual…' : needsReview ? 'Pago pendiente' : state === 'pending' ? 'Esperando a PinPad…' : 'Revisando pago…'}
       </p>
       {manual ? <p>{instructions
-        ? 'Abre la app Clip. Si ya cobraste este importe, revisa el historial. Confirma cuando aparezca Aprobado y después abre PinPad.'
+        ? 'Abre la app Clip y cobra el importe. Confirma aquí cuando Clip muestre Aprobado. Si ya cobraste, revisa Transacciones.'
         : 'Busca el pago en Clip y revisa el importe. No vuelvas a cobrar.'}</p>
         : state === 'not_found' ? <p>El pago aún no aparece en Clip.</p>
         : prepared ? null
         : retired || canceled ? <p>Clip no hizo el cobro.</p>
-        : confirmBeforeCard ? <p>{cardPresented ? 'Avisa al encargado. No vuelvas a cobrar este pedido.' : '¿Acercaron, insertaron o deslizaron la tarjeta?'}</p>
+        : confirmBeforeCard ? <p>{cardPresented ? 'Avisa al encargado. No vuelvas a cobrar este pedido.' : '¿El cliente presentó la tarjeta antes de la cancelación?'}</p>
         : canChooseManual ? null
         : needsReview ? <>
           <p>{!parked && onReviewLater ? 'No repitas este cobro. Guarda el pedido y sigue con otro.' : 'No repitas este cobro.'}</p>
@@ -153,7 +153,7 @@ export default function ClipPaymentStatus({requestId,total,manualOnly=false,auto
       </>}
       {confirmBeforeCard && !cardPresented && <>
         <button type="button" disabled={changing} onClick={()=>setCardPresented(true)}>Sí o no sé</button>
-        <button type="button" disabled={changing} onClick={()=>void action(confirmBeforeCardCancellation)}>No pasaron la tarjeta</button>
+        <button type="button" disabled={changing} onClick={()=>void action(()=>confirmBeforeCardCancellation(true))}>No pasaron la tarjeta</button>
       </>}
       {canChooseManual && <>
         <button type="button" disabled={changing} onClick={() => void action(onDiscard)}>{parked ? 'Descartar pedido sin pago' : 'Volver al pedido'}</button>
@@ -171,10 +171,14 @@ export default function ClipPaymentStatus({requestId,total,manualOnly=false,auto
       {!manual && !retired && !canceled && !prepared && state !== 'failed' && (!confirmBeforeCard || cardPresented) &&
         <button type="button" disabled={changing} onClick={() => refresh.current()}>Revisar pago</button>
       }
+      {needsReview && !confirmBeforeCard && <button type="button" disabled={changing} onClick={() => {
+        if (window.confirm('¿Viste este cobro cancelado en Clip y el cliente nunca presentó la tarjeta?'))
+          void action(()=>confirmBeforeCardCancellation(true));
+      }}>Pago cancelado en terminal</button>}
       {state === 'pending' && canCancelUnclaimed &&
         <button type="button" disabled={changing} onClick={()=>void action(cancelUnclaimed)}>Pedir cancelación</button>
       }
-      {!parked && onReviewLater && (needsReview || state === 'pending' || state === 'dispatching' || confirmBeforeCard || manual) &&
+      {!parked && onReviewLater && (needsReview || state === 'prepared' || state === 'pending' || state === 'dispatching' || confirmBeforeCard || manual) &&
         <button type="button" className="workspace-primary" disabled={changing} onClick={()=>void action(onReviewLater)}>Guardar y seguir</button>
       }
     </footer>
