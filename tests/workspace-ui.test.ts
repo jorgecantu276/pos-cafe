@@ -108,6 +108,35 @@ test('switching size never substitutes a different preparation and requires an a
   },createElement(Editor));
 });
 
+test('canned Matcha stays separate from the size picker and preserves both Cariño product identities',async()=>{
+  const products = ([
+    ['carino16','Matcha Cariño 16 oz',105], ['fresa16','Matcha Fresa 16 oz',115],
+    ['mango16','Matcha Mango 16 oz',115], ['ceremonial16','Matcha Ceremonial 16 oz',140],
+    ['carino20','Matcha Latte Cariño 20 oz',140], ['fresa20','Matcha Latte Cold Foam Fresa 20 oz',140],
+    ['mango20','Matcha Latte Cold Foam Mango 20 oz',140],
+    ['can1','Matcha cariño presentación lata',140], ['can2','Matcha cariño presentación lata',140],
+    ['can3','matcha fresa presentacion lata',140],
+  ] as const).map(([id,name,price])=>({id,name,price,category:'Bebidas',is_active:true}));
+  const [drinks,cans]=menuCards(products);
+  assert.equal(drinks.name,'Matcha');
+  assert.equal(drinks.variants?.length,7);
+  assert.equal(cans.name,'Matcha en lata');
+  assert.deepEqual(cans.variants?.map(variant=>variant.product.id),['can1','can2','can3']);
+  assert.deepEqual(favoriteMenuCards([drinks,cans],['can2']),[cans]);
+  await render(async(screen,click)=>{
+    assert.ok(screen.querySelector('[role=group][aria-label="Tamaño"]'));
+    await click('20 oz');
+    assert.equal(screen.querySelectorAll('.workspace-modifier-group button').length,3);
+    assert.doesNotMatch(screen.body.textContent!,/lata/i);
+  },createElement(WorkspaceCustomization,{family:drinks,product:null,steps:[],index:0,extras:[],dbExtras:[],note:'',
+    onNote:()=>{},onStep:()=>{},onOption:()=>{},onConfirm:()=>{},onClose:()=>{}}));
+  await render(async screen=>{
+    assert.equal(screen.querySelector('[role=group][aria-label="Tamaño"]'),null);
+    assert.equal(screen.querySelectorAll('.workspace-modifier-group button').length,3);
+  },createElement(WorkspaceCustomization,{family:cans,product:null,steps:[],index:0,extras:[],dbExtras:[],note:'',
+    onNote:()=>{},onStep:()=>{},onOption:()=>{},onConfirm:()=>{},onClose:()=>{}}));
+});
+
 test('unsized catalog entries do not receive an invented size or hide their preparations',async()=>{
   const family=menuCards([
     {id:'a',name:'Iced coffee caramelo',price:95,category:'Bebidas',is_active:true},

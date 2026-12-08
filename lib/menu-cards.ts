@@ -19,6 +19,9 @@ const matchaLabels: Record<string, string> = {
 function family(product: CatalogProduct) {
   if (normalizeMenuText(product.category ?? '') !== 'bebidas') return;
   const originalName = normalizeMenuText(product.name);
+  if (/^matcha\b/.test(originalName) && /\blata\b/.test(originalName)) {
+    return { key: 'matcha-lata', title: 'Matcha en lata', prompt: 'Elige el sabor', label: product.name };
+  }
   const sizeMatch = /\b(16|20)\s*oz\s*$/i.exec(product.name);
   const size: DrinkSize | undefined = sizeMatch ? `${sizeMatch[1]} oz` as DrinkSize
     : originalName === 'matcha carino' ? '16 oz' : undefined;
