@@ -190,7 +190,8 @@ export async function browserQualityReview({url,actors,db,appDirectory}) {
     console.log('Quality evidence: '+path.join(directory,'report.json'));
   }
   for(const view of report.views) {
-    assert.equal(view.violations.filter(v=>v.impact==='serious'||v.impact==='critical').length,0,`${view.name}: serious/critical accessibility findings`);
+    const serious = view.violations.filter(v=>v.impact==='serious'||v.impact==='critical');
+    assert.deepEqual(serious,[],`${view.name}: serious/critical accessibility findings`);
     assert.equal(view.layout.overflow,false,`${view.name}: horizontal overflow`);
     assert.equal(view.layout.under44.length,0,`${view.name}: touch controls smaller than 44px: ${JSON.stringify(view.layout.under44)}`);
   }

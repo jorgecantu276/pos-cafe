@@ -375,13 +375,8 @@
 }
 @media(max-height:460px){.caja-payment-dialog .caja-clip-content{min-height:0}}
 @media(prefers-reduced-motion:no-preference){
-  .workspace-dialog.caja-payment-dialog[open]{transition:width 220ms cubic-bezier(.22,1,.36,1)!important;animation:caja-payment-open 180ms ease-out!important}
-  .caja-payment-dialog[open]::backdrop{animation:caja-payment-backdrop 180ms ease-out}
+  .workspace-dialog.caja-payment-dialog[open]{transition:width 220ms cubic-bezier(.22,1,.36,1)!important}
   .caja-payment-dialog .caja-payment-viewport{transition:height 220ms cubic-bezier(.22,1,.36,1)!important}
-  .caja-payment-dialog .caja-payment-stage{animation:caja-payment-content 180ms ease-out!important}
-  @keyframes caja-payment-open{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:translateY(0)}}
-  @keyframes caja-payment-backdrop{from{opacity:0}to{opacity:1}}
-  @keyframes caja-payment-content{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:translateY(0)}}
 }
 .pos-closing-dialog[open]{display:flex;flex-direction:column;width:1000px;height:min(780px,calc(100dvh - 28px));overflow:hidden}
 .pos-closing-dialog>header,.pos-closing-dialog>footer{flex-shrink:0;position:static}
