@@ -11,6 +11,7 @@ import './prototype.css';
 import WorkspaceRegister, { WorkspaceCheckout, WorkspaceCustomization, WorkspaceOpening, WorkspaceDialog } from './WorkspaceRegister';
 import RecentTickets from './RecentTickets';
 import ClipPaymentStatus from './ClipPaymentStatus';
+import ClipReaderStatus, { useClipReaderStatus } from './ClipReaderStatus';
 import { loadRegisterShortcuts } from '@/lib/register-shortcuts';
 import { catalogChangeKey, catalogFingerprint, loadLiveCatalog, loadRegisterInventory } from '@/lib/catalog-management';
 import './workspace.css';
@@ -36,7 +37,7 @@ import { rememberSalePrint,rememberPhonePrint } from '@/lib/sale-printing';
 import type { ShiftReport } from '@/lib/shift';
 import { closeRequestKey, closeShift, expenseRequestKey, loadShiftSummary, recoverPendingExpenses, recoverShiftClose, restoreShiftExpenses, saveShiftExpenses, type ShiftSummary } from '@/lib/shift-state';
 import { CheckoutRejected, ClipPaymentPending, checkoutPayload, executeCheckout, readCheckoutReview, withCheckoutLock, type CheckoutReview, type SavedOrder } from '@/lib/checkout';
-import { bindCartDraft, cartDraftKey, type CartDraftBinding } from '@/lib/cart-draft';
+import { bindCartDraft, cartDraftKey, readCartDraft, type CartDraftBinding } from '@/lib/cart-draft';
 import { withDeadline } from '@/lib/request-deadline';
 import { isDefinitiveWriteRejection } from '@/lib/write-outcome';
 import {
@@ -48,7 +49,27 @@ import {
 // DENOMINACIONES DE DINERO
 const DENOMINATIONS = [1000, 500, 200, 100, 50, 20, 10, 5, 2, 1, 0.50];
 
-export default function POSPage({appearance='workspace',clipEnabled=false,smoothies=false}:{appearance?:'owner'|'prototype'|'workspace';clipEnabled?:boolean;smoothies?:boolean}={}) {
+interface ParkedClip {
+  requestId: string;
+  total: number;
+  pagerNumber?: number | null;
+  startedAt: string;
+  state: string;
+  order?: SavedOrder;
+  blocksCard: boolean;
+}
+
+const readParkedClip = (data: unknown): ParkedClip[] => {
+  if (!Array.isArray(data) || data.some(payment=>!payment || typeof payment.requestId!=='string'
+    || typeof payment.state!=='string' || !Number.isFinite(payment.total) || typeof payment.blocksCard!=='boolean')) {
+    throw new Error('No se pudo comprobar la lista de pagos en revisión.');
+  }
+  return data as ParkedClip[];
+};
+
+export default function POSPage({appearance='workspace',clipEnabled=false,clipConfigured=false,smoothies=false}:{appearance?:'owner'|'prototype'|'workspace';clipEnabled?:boolean;clipConfigured?:boolean;smoothies?:boolean}={}) {
+  const reader = useClipReaderStatus(!smoothies && clipEnabled);
+  const [manualRecordError, setManualRecordError] = useState('');
   const { items, addItem, removeItem, replaceItem, updateQuantity, getTotal, clearCart,
     orderType, orderNote, pagerNumber, phoneOrder,phoneName,phoneContact,setPhoneOrder,setPhoneName,setPhoneContact,customerId, setOrderType, setOrderNote, setPagerNumber, setCustomerId } = useCartStore();
   const router = useRouter();
@@ -60,7 +81,15 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
   const draftStorageKey = useRef('');
   const draftOwner = useRef('');
   const [checkoutReview, setCheckoutReview] = useState<CheckoutReview | null>(null);
+  const [parkedClips,setParkedClips] = useState<ParkedClip[]>([]);
+  const [parkedClipError,setParkedClipError] = useState(false);
+  const [parkedDetailId,setParkedDetailId] = useState<string | null>(null);
+  const [parkedActionError,setParkedActionError] = useState('');
+  const refreshParkedClip = useRef<() => void>(() => {});
+  const locallyParkedClipIds = useRef(new Set<string>());
+  const parkedBlocksCard = parkedClipError || parkedClips.some(payment=>payment.blocksCard);
   const checkoutReviewKey = useRef('');
+  const [automaticClipRequest, setAutomaticClipRequest] = useState<string>();
   const [printCheckoutKey, setPrintCheckoutKey] = useState('');
   const [sessionActor, setSessionActor] = useState<string | null>(null);
   const [phonePending,setPhonePending]=useState<PhoneRequest|null>(null),[phoneError,setPhoneError]=useState(''),[phoneBusy,setPhoneBusy]=useState(false);
@@ -217,6 +246,7 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
       setExpenses([]); setShowCierre(false); setExpenseError(null); setSavingExpense(false); setIsClosingShift(false);
       shiftSaved.current = false; setSavedExit(null); setCloseCheck(null); setLogoutError(false);
       useCartStore.getState().clearCart(); setActiveCustomer(null); setCheckoutReview(null);
+      setParkedClips([]); setParkedClipError(false); setParkedDetailId(null); locallyParkedClipIds.current.clear();
       setIsProcessingCheckout(false); setShowCheckoutModal(false); setShowPostSaleModal(false); setSelectedProduct(null); setSelectedFamilyId(null); setSavedSale(null);
       setPhonePending(null);setPhoneError('');setPhoneBusy(false);phoneInFlight.current=false;setShowPhoneContact(false);setShowPhoneOrders(false);setSelectedPhoneOrder(null);setSavedPhone(null);setPhonePrintId('');setPhonePrintNotice('');
       setProducts([]); setFavoriteProductIds([]); setFavoritesError(''); setFavoritesLoading(true); setDbExtras([]); setDraftError(null); setCustomerError(null);
@@ -244,17 +274,52 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
     await recoverDrawerRequest(supabase, localStorage, user.id, 'handoff');
     await recoverDrawerRequest(supabase, localStorage, user.id, 'accept');
     const drawer = await loadDrawerStatus(supabase, signal);
-    const [catalog, extras, shift, inventory] = await Promise.all([
+    const [catalog, extras, shift, inventory, clipRecovery, parked] = await Promise.all([
       supabase.from('products').select('*').order('name').abortSignal(signal),
       supabase.from('extras').select('*').order('phase').abortSignal(signal),
       supabase.from('cash_registers').select('id,opened_at,initial_balance,exchange_rate').eq('opened_by',user.id).eq('status','open').abortSignal(signal).maybeSingle(),
       loadRegisterInventory(supabase, signal),
+      !smoothies ? supabase.rpc('pos_clip_resume').abortSignal(signal) : null,
+      !smoothies ? supabase.rpc('pos_clip_parked').abortSignal(signal) : null,
     ]);
     for (const result of [catalog, extras, shift]) if (result.error) throw result.error;
     if (shift.data && !shift.data.exchange_rate) throw new Error('El turno anterior requiere conciliación antes de usar esta versión.');
     const summary = shift.data ? await restoreShiftExpenses(supabase, localStorage, user.id, shift.data.id, signal) : null;
-    return { user, drawer, profile:profile.data, products:(catalog.data || []).map(row => ({...catalogProduct(row),inventory:inventory.get(row.id)})), extras:(extras.data || []) as ExtraRow[], shift:shift.data, summary };
-  }, [sessionActor]);
+    if (clipRecovery?.error) throw new Error('No se pudo comprobar si queda un pago Clip pendiente.');
+    let parkedClips: ParkedClip[] | undefined;
+    try { if (parked && !parked.error) parkedClips=readParkedClip(parked.data); } catch { /* Leave card blocked until the list is available. */ }
+    const checkoutKey=`mi_cafe_checkout_review:${user.id}`;
+    // Parking committed before a browser restart must not resurrect its old checkout or cart.
+    const stored=localStorage.getItem(checkoutKey);
+    if (!smoothies && stored) try {
+      const checkout=readCheckoutReview(stored);
+      if (checkout?.requestId && ['clip','clip-manual'].includes(checkout.provider??'')) await withCheckoutLock(checkoutKey,async()=>{
+        if (signal.aborted) return;
+        const review=readCheckoutReview(localStorage.getItem(checkoutKey));
+        if (!review?.requestId || review.requestId!==checkout.requestId || review.provider!==checkout.provider) return;
+        let wasParked = parkedClips?.some(payment=>payment.requestId===review.requestId) ?? false;
+        if (!wasParked && clipRecovery?.data?.requestId!==review.requestId) {
+          // An item already acknowledged from another client is absent from the visible list.
+          try {
+            const response=await fetch(`/api/payments/clip?request=${encodeURIComponent(review.requestId)}`,{
+              cache:'no-store',signal:AbortSignal.any([signal,AbortSignal.timeout(5000)]),
+            });
+            const status=await response.json();
+            wasParked=response.ok && status.requestId===review.requestId && status.parked===true;
+          } catch { /* Keep the local checkout for recovery until parking can be proved. */ }
+        }
+        if (!wasParked || signal.aborted) return;
+        if (!review.payload?.phone_order_id && shift.data) {
+          const key=cartDraftKey(user.id);
+          const draft=readCartDraft(localStorage.getItem(key),user.id,shift.data.id);
+          if (draft?.id===review.requestId) localStorage.removeItem(key);
+        }
+        localStorage.removeItem(checkoutKey);
+        locallyParkedClipIds.current.add(review.requestId);
+      });
+    } catch { /* Normal checkout recovery retains unreadable or busy entries. */ }
+    return { user, drawer, profile:profile.data, products:(catalog.data || []).map(row => ({...catalogProduct(row),inventory:inventory.get(row.id)})), extras:(extras.data || []) as ExtraRow[], shift:shift.data, summary, clipRecovery:clipRecovery?.data, parkedClips, parkedClipError:!smoothies && !parkedClips };
+  }, [sessionActor, smoothies]);
   const applyPOS = useCallback((data: Awaited<ReturnType<typeof loadPOS>> | null) => {
     if (!data) { router.replace('/login'); return; }
     if (shiftSaved.current && draftOwner.current === data.user.id && !nextShiftLoad.current) return;
@@ -263,6 +328,14 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
     setDrawer(data.drawer);
     setDrawerActor(data.user.id);
     draftOwner.current = data.user.id;
+    if (data.parkedClips) {
+      const incoming=data.parkedClips;
+      setParkedClips(current=>[
+        ...incoming,
+        ...current.filter(payment=>locallyParkedClipIds.current.has(payment.requestId) && !incoming.some(row=>row.requestId===payment.requestId)),
+      ]);
+    }
+    setParkedClipError(data.parkedClipError);
     checkoutReviewKey.current = `mi_cafe_checkout_review:${data.user.id}`;
     setPrintCheckoutKey(`mi_cafe_checkout_review:${data.user.id}`);
     shiftMemoryKey.current = `mi_cafe_shift:${data.user.id}`;
@@ -279,7 +352,14 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
     }
     shiftSummary.current = data.summary; setExpenseError(null);
     draftStorageKey.current = cartDraftKey(data.user.id);
-    try { setCheckoutReview(readCheckoutReview(localStorage.getItem(checkoutReviewKey.current))); }
+    try {
+      const key = checkoutReviewKey.current;
+      const stored = readCheckoutReview(localStorage.getItem(key));
+      const recovered = !stored && data.clipRecovery && !locallyParkedClipIds.current.has(data.clipRecovery.requestId)
+        ? readCheckoutReview(JSON.stringify(data.clipRecovery)) : null;
+      if (recovered) localStorage.setItem(key, JSON.stringify(recovered));
+      setCheckoutReview(stored ?? recovered);
+    }
     catch { setCheckoutReview({ startedAt:'Registro pendiente ilegible', total:0 }); }
     try {setPhonePending(readPhoneRequest(localStorage,data.user.id));setPhoneError('');}catch(error){setPhoneError(errorMessage(error));}
     setProducts(data.products);
@@ -314,6 +394,93 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
     } else { setRegisterId(''); setExpenses([]); setCashSales(0); setExchangeRate(data.drawer.rate ? String(data.drawer.rate) : smoothies ? '1' : ''); setShowApertura(true); }
   }, [router, smoothies]);
   const { loading, error: loadError, reload: fetchData } = useResource(loadPOS, null, applyPOS);
+
+  useEffect(()=>{
+    if (smoothies || !drawerActor || !registerId || (sessionActor!==null && sessionActor!==drawerActor)) return;
+    const key=`mi_cafe_checkout_review:${drawerActor}`;
+    const controller=new AbortController();
+    const current=()=>!controller.signal.aborted && checkoutReviewKey.current===key;
+    const journaledOrders=new Set<string>();
+    const queuedParkedOrders=new Set<string>();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let busy=false,recheck=false;
+    const list=async()=>{
+      const {data,error}=await withDeadline(()=>supabase.rpc('pos_clip_parked').abortSignal(controller.signal),{signal:controller.signal});
+      if (error) throw new Error(errorMessage(error));
+      return readParkedClip(data);
+    };
+    const refresh=async()=>{
+      if (!current() || busy) return;
+      busy=true;
+      clearTimeout(timer);
+      try {
+        let rows=await list();
+        if (!current()) return;
+        setParkedClips(rows);
+        setParkedClipError(false);
+        const unresolved=rows.filter(row=>['pending','dispatching','review'].includes(row.state));
+        if (unresolved.length) {
+          // GET can reconcile a dispatched card; polling never creates a payment.
+          const settled=await Promise.allSettled(unresolved.map(async row=>{
+            const response=await fetch(`/api/payments/clip?request=${encodeURIComponent(row.requestId)}`,{
+              cache:'no-store',signal:AbortSignal.any([controller.signal,AbortSignal.timeout(12_000)]),
+            });
+            return response.ok;
+          }));
+          if (!current()) return;
+          if (settled.some(result=>result.status==='fulfilled' && result.value)) rows=await list();
+        }
+        if (!current()) return;
+        const acknowledged=new Set<string>();
+        for (const item of rows) {
+          const order=item.order;
+          if (!current() || item.state!=='completed' || !order?.id || order.ticket_number==null
+              || !['completed','cancelled'].includes(order.status) || order.total!==item.total) continue;
+          try {
+            // These writes are idempotent per order. Do not lock the active checkout.
+            if (order.status==='completed' && !journaledOrders.has(order.id)) {
+              rememberSalePrint(localStorage,key,order);
+              queuedParkedOrders.add(order.id);
+              window.dispatchEvent(new window.Event('pos-print-pending'));
+              continue;
+            }
+            const {data,error}=await withDeadline(()=>supabase.rpc('pos_clip_ack_parked',{p_request:item.requestId}),{signal:controller.signal});
+            if (error || data!==true) throw new Error(error ? errorMessage(error) : 'Caja no confirmó el cierre del pago en revisión.');
+            acknowledged.add(item.requestId);
+            journaledOrders.delete(order.id);
+            queuedParkedOrders.delete(order.id);
+          } catch { /* Keep the completed sale visible until the outbox and acknowledgement succeed. */ }
+        }
+        if (current()) setParkedClips(rows.filter(payment=>!acknowledged.has(payment.requestId)));
+      } catch {
+        if (current()) setParkedClipError(true);
+      } finally {
+        busy=false;
+        if (current()) {
+          if (recheck) { recheck=false; queueMicrotask(()=>void refresh()); }
+          else timer=setTimeout(()=>void refresh(),5_000);
+        }
+      }
+    };
+    const onJournaled=(event: Event)=>{
+      const detail=(event as CustomEvent<{checkoutKey:string;orderId:string}>).detail;
+      if (detail?.checkoutKey!==key || !queuedParkedOrders.has(detail.orderId)) return;
+      journaledOrders.add(detail.orderId);
+      if (busy) recheck=true;
+      else void refresh();
+    };
+    refreshParkedClip.current=()=>void refresh();
+    window.addEventListener('focus',refresh);
+    window.addEventListener('online',refresh);
+    window.addEventListener('pos-print-journaled',onJournaled);
+    void refresh();
+    return ()=>{
+      controller.abort(); clearTimeout(timer);
+      window.removeEventListener('focus',refresh); window.removeEventListener('online',refresh);
+      window.removeEventListener('pos-print-journaled',onJournaled);
+      refreshParkedClip.current=()=>{};
+    };
+  },[drawerActor,registerId,sessionActor,smoothies]);
 
   useEffect(() => {
     if (loading || !drawerActor || (sessionActor !== null && sessionActor !== drawerActor)) return;
@@ -418,6 +585,7 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
 
   const handleOpenCierre = async (action: 'close'|'handoff' = 'close') => {
     if (!registerId || checkoutReview || checkoutInFlight.current) { alert('Resuelve la venta pendiente antes de cerrar el turno.'); return; }
+    if (parkedClipError || parkedClips.length) { alert('Revisa los pagos Clip pendientes antes de cerrar o entregar Caja.'); return; }
 
     if (expenseInFlight.current || expenseError) { alert('Recupera los gastos antes de abrir el corte.'); return; }
     if (items.length) { alert('Termina o vacía la orden actual antes de cerrar o entregar la caja.'); return; }
@@ -668,7 +836,7 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
       setDynamicSteps(steps);
       setCustomizationStep(0);
     }
-  }, [appearance, smoothies, draftError, loading, loadError, addItem, buildWizardSteps]);
+  }, [appearance, smoothies, draftError, loading, loadError, addItem, buildWizardSteps, setEditingItemId, setSelectedProduct, setActiveExtras, setProductNote, setCustomizationStep]);
 
   const handleMenuCardClick = useCallback((card: MenuCard) => {
     if (!cartDraft.current || draftError || loading || loadError || !menuCardAvailable(card)) return;
@@ -682,7 +850,7 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
       setSelectedFamilyId(card.id);
     }
     else handleProductClick(card.variants?.[0].product ?? card);
-  }, [draftError, loading, loadError, handleProductClick]);
+  }, [draftError, loading, loadError, handleProductClick, setSelectedProduct, setEditingItemId, setProductNote, setActiveExtras, setCustomizationStep]);
 
   const handleVariant = (id: string | null) => {
     if (id === null) {
@@ -860,23 +1028,33 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
     } catch (error) { alert('Error: ' + errorMessage(error)); }
   };
 
-  const processCheckout = async () => {
+  const processCheckout = async (manualFallbackFor?: string, cardMode?: 'manual'|'automatic', clipRecovery?: {requestId:string; send?:boolean}) => {
     if (checkoutInFlight.current) return;
     const checkoutKey = checkoutReviewKey.current, binding = cartDraft.current;
     const stillCurrent = () => checkoutKey === checkoutReviewKey.current && binding === cartDraft.current;
     checkoutInFlight.current = true;
     let wasRecovery = true;
+    let manualRecording = false;
     let writtenReview: string | null = null;
     try {
       if (!checkoutKey) throw new Error('Espera a que termine de cargar tu sesión.');
       await withCheckoutLock(checkoutKey, async () => {
         if (!stillCurrent()) return;
         const existing = readCheckoutReview(localStorage.getItem(checkoutKey));
+        if (clipRecovery && (existing?.requestId !== clipRecovery.requestId || existing.provider !== 'clip')) return;
         if(selectedPhoneOrder&&existing&&existing.payload?.phone_order_id!==selectedPhoneOrder.id){setCheckoutReview(existing);setSelectedPhoneOrder(null);throw new Error('Hay otra venta sin confirmar. Compruébala antes de cobrar este pedido.');}
         wasRecovery = Boolean(existing);
         setIsProcessingCheckout(true);
 
         let review = existing;
+        if (manualFallbackFor) {
+          if (existing?.requestId !== manualFallbackFor || existing.provider !== 'clip') {
+            setCheckoutReview(existing);
+            return;
+          }
+          review = { ...existing, provider: 'clip-manual' };
+          localStorage.setItem(checkoutKey, JSON.stringify(review));
+        }
         if (!review) {
           if(!smoothies&&!selectedPhoneOrder&&!validPagerNumber(pagerNumber)) throw new Error('Elige un control del 1 al 30 antes de cobrar.');
           if (!selectedPhoneOrder&&catalogStale) throw new Error('El menú cambió. Cierra el cobro, actualiza y revisa el pedido.');
@@ -885,13 +1063,16 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
           if(phonePending||phoneBusy||phoneError)throw new Error('Comprueba el pedido sin confirmar antes de cobrar.');
           if(readPhoneRequest(localStorage,draftOwner.current))throw new Error('Comprueba el pedido sin confirmar antes de cobrar.');
           const orderTotal = selectedPhoneOrder?.snapshot.total??getTotal(),orderItems=selectedPhoneOrder?.snapshot.items??items;
-          if (!registerId || !orderItems.length || !Number.isFinite(orderTotal) || orderTotal <= 0 || isPaymentInsufficient) throw new Error('Revisa la orden, el turno y el importe recibido.');
-          const cash = ['Efectivo','Mixto'].includes(paymentMethod);
+          if (!registerId || !orderItems.length || !Number.isFinite(orderTotal) || orderTotal <= 0 || (!cardMode && isPaymentInsufficient)) throw new Error('Revisa la orden, el turno y el importe recibido.');
+          const method = cardMode ? 'Tarjeta' : paymentMethod;
+          const cash = ['Efectivo','Mixto'].includes(method);
+          if (!cash && parkedBlocksCard) throw new Error('Clip tiene un pago pendiente. Por ahora cobra en efectivo.');
           if (cash && !smoothies && !Number.isInteger(parseAmount(amountReceivedUSD))) throw new Error('Recibe dólares enteros. El cambio se entrega en pesos.');
           review = { startedAt: new Date().toISOString(), total: orderTotal, requestId: selectedPhoneOrder?crypto.randomUUID():binding!.requestId(),
-            ...(clipEnabled && paymentMethod==='Tarjeta' ? {provider:'clip' as const} : {}),
+            ...(clipEnabled && method==='Tarjeta' ? {provider:'clip' as const} : {}),
+            ...(cardMode==='manual' ? {clipMode:'manual' as const} : {}),
             payload: checkoutPayload(orderItems, {
-              register_id: registerId, expected_total: orderTotal, payment_method: paymentMethod.toLowerCase(),
+              register_id: registerId, expected_total: orderTotal, payment_method: method.toLowerCase(),
               tender_mxn: cash ? parseAmount(amountReceivedMXN) : 0, tender_usd: cash ? parseAmount(amountReceivedUSD) : 0,
               customer_id: selectedPhoneOrder?selectedPhoneOrder.customer_id??null:customerId, order_type: selectedPhoneOrder?.snapshot.order_type??orderType, order_note: selectedPhoneOrder?.snapshot.order_note??orderNote, pager_number:selectedPhoneOrder||smoothies?null:pagerNumber,
               ...(selectedPhoneOrder?{phone_order_id:selectedPhoneOrder.id,phone_order_revision:selectedPhoneOrder.revision}:{}),
@@ -901,15 +1082,20 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
           writtenReview = JSON.stringify(review);
           localStorage.setItem(checkoutKey, writtenReview);
         }
+        if (review.provider === 'clip' && ((!wasRecovery && cardMode === 'automatic') || (clipRecovery?.send && review.clipMode !== 'manual'))) {
+          setAutomaticClipRequest(review.requestId);
+        }
         setCheckoutReview(review);
+        manualRecording = review.provider === 'clip-manual';
+        if (manualRecording) setManualRecordError('');
         if(review.payload?.phone_order_id){
           const phone=selectedPhoneOrder?.id===review.payload.phone_order_id?selectedPhoneOrder:await getPhoneOrder(supabase,review.payload.phone_order_id);
           if(canPrintPhoneOrder(phone))rememberPhonePrint(localStorage,checkoutKey,phone);
         }
-        const order = await executeCheckout(supabase, review);
+        const order = await executeCheckout(supabase, review, undefined, !wasRecovery || clipRecovery?.send === true);
         const phonePayment=Boolean(review.payload?.phone_order_id);
         if (order.status === 'cancelled') {
-          if(!phonePayment)binding?.complete();
+          if(!phonePayment && review.requestId)binding?.retireRequest(review.requestId);
           localStorage.removeItem(checkoutKey);
           if (!stillCurrent()) return;
           setCheckoutReview(null); if(!phonePayment)clearCart();setSelectedPhoneOrder(null); setShowCheckoutModal(false);
@@ -919,7 +1105,7 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
         if (order.status !== 'completed') throw new Error('El estado de esta venta requiere revisión del responsable.');
         // Save the print intent before retiring checkout recovery. Retrying uses the same sale.
         rememberSalePrint(localStorage, checkoutKey, order);
-        if(!phonePayment)binding?.complete(); // A phone payment must preserve the cashier's separate draft.
+        if(!phonePayment && review.requestId)binding?.retireRequest(review.requestId); // A phone payment must preserve the cashier's separate draft.
         localStorage.removeItem(checkoutKey);
         if (!stillCurrent()) return;
         setSavedSale(order);
@@ -935,6 +1121,9 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
         if (stillCurrent()) setCheckoutReview(null);
       }
       if (!stillCurrent()) return;
+      if (manualRecording) setManualRecordError(error instanceof CheckoutRejected
+        ? `${errorMessage(error)} No vuelvas a cobrar; consulta al responsable.`
+        : 'Caja no confirmó el registro. Usa Comprobar venta sin volver a cobrar.');
       let needsReview = false;
       try { needsReview = Boolean(checkoutKey && localStorage.getItem(checkoutKey)); }
       catch { /* Storage failure must not hide the original save error. */ }
@@ -945,8 +1134,97 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
     }
   };
 
+  const beginCardPayment = () => {
+    if (!clipEnabled || parkedBlocksCard || reader?.state !== 'active') return;
+    void processCheckout(undefined,'automatic');
+  };
+
+  const beginManualCardPayment = () => {
+    if (!clipEnabled || checkoutReview || parkedBlocksCard) return;
+    void processCheckout(undefined,'manual');
+  };
+  const clipCardBlocked = parkedBlocksCard || reader?.state !== 'active';
+
+  const changeClipHandoff = async (requestId: string) => {
+    const key = checkoutReviewKey.current, binding = cartDraft.current;
+    return withCheckoutLock(key, async () => {
+        if (key !== checkoutReviewKey.current || binding !== cartDraft.current) return false;
+        const review = readCheckoutReview(localStorage.getItem(key));
+        if (review?.requestId !== requestId || review.provider !== 'clip') {
+          setCheckoutReview(review);
+          return false;
+        }
+        const { data, error } = await withDeadline(() => supabase.rpc('pos_clip_manual_handoff', { p_request:requestId, p_begin:true }));
+        if (error) throw new Error(errorMessage(error));
+        return data === true && key === checkoutReviewKey.current && binding === cartDraft.current;
+    });
+  };
+
+  const returnUnpaidClip = async (requestId: string) => {
+    if (checkoutInFlight.current) return;
+    const key=checkoutReviewKey.current,binding=cartDraft.current;
+    await withCheckoutLock(key,async()=>{
+      const review=readCheckoutReview(localStorage.getItem(key));
+      if (key!==checkoutReviewKey.current || binding!==cartDraft.current || review?.requestId!==requestId || review.provider!=='clip') return;
+      const {error}=await withDeadline(()=>supabase.rpc('pos_clip_return_unpaid',{p_request:requestId}));
+      if (error) throw new Error(errorMessage(error));
+      if (key!==checkoutReviewKey.current || binding!==cartDraft.current) return;
+      if (!review.payload?.phone_order_id) binding?.renewCheckoutId(requestId);
+      localStorage.removeItem(key);
+      setCheckoutReview(null);
+      setSelectedPhoneOrder(null);
+      setShowCheckoutModal(false);
+      void fetchData();
+    });
+  };
+
+  const parkClip = async () => {
+    if (checkoutInFlight.current || !checkoutReview?.requestId || checkoutReview.provider!=='clip') throw new Error('Comprueba el pago antes de dejarlo en revisión.');
+    const requestId=checkoutReview.requestId,key=checkoutReviewKey.current,binding=cartDraft.current;
+    await withCheckoutLock(key,async()=>{
+      const review=readCheckoutReview(localStorage.getItem(key));
+      if (key!==checkoutReviewKey.current || binding!==cartDraft.current || review?.requestId!==requestId || review.provider!=='clip') throw new Error('El pago pendiente cambió.');
+      const {data,error}=await withDeadline(()=>supabase.rpc('pos_clip_park',{p_request:requestId}));
+      if (error || data!==true) throw new Error(error ? errorMessage(error) : 'Caja no confirmó el pago en revisión.');
+      if (key!==checkoutReviewKey.current || binding!==cartDraft.current) return;
+      locallyParkedClipIds.current.add(requestId);
+      // Only the original desk draft is retired. A phone pickup leaves the counter order intact.
+      if (!review.payload?.phone_order_id && binding) {
+        binding.retireRequest(requestId);
+        if (!useCartStore.getState().customerId) setActiveCustomer(null);
+      }
+      localStorage.removeItem(key);
+      setParkedClips(current=>current.some(payment=>payment.requestId===requestId) ? current : [
+        ...current,{requestId,total:review.total,pagerNumber:review.payload?.pager_number,startedAt:review.startedAt,state:'review',blocksCard:true},
+      ]);
+      setCheckoutReview(null);
+      setShowCheckoutModal(false);
+      setSelectedPhoneOrder(null);
+    });
+    refreshParkedClip.current();
+  };
+
+  const updateParkedClip = async (requestId: string, action: 'manual'|'record-card'|'record-cash'|'unpaid') => {
+    const key=checkoutReviewKey.current;
+    const routine={
+      manual:'pos_clip_manual_handoff', 'record-card':'pos_clip_record_manual',
+      'record-cash':'pos_clip_record_parked_cash', unpaid:'pos_clip_return_unpaid',
+    }[action];
+    const result=await withCheckoutLock(`${key}:parked:${requestId}`,async()=>{
+      if (!key || key!==checkoutReviewKey.current) throw new Error('La sesión está cambiando.');
+      const {data,error}=await withDeadline(()=>supabase.rpc(routine,{p_request:requestId,...(action==='manual'?{p_begin:true}:{})}));
+      if (error) throw new Error(errorMessage(error));
+      if (key!==checkoutReviewKey.current) return false;
+      if (action==='unpaid') setParkedClips(current=>current.filter(payment=>payment.requestId!==requestId));
+      if (action!=='manual') setParkedDetailId(null);
+      return action!=='manual' || data===true;
+    });
+    refreshParkedClip.current();
+    return result;
+  };
+
   const handleDiscardCheckout = async () => {
-    if (checkoutInFlight.current || !checkoutReviewKey.current || !checkoutReview?.requestId) return;
+    if (checkoutInFlight.current || !checkoutReviewKey.current || !checkoutReview?.requestId || checkoutReview.provider === 'clip-manual') return;
     if (!confirm('¿Quitar este pedido pendiente? Solo se quitará si no se registró la venta. Revisa antes el dinero recibido.')) return;
     const checkoutKey = checkoutReviewKey.current, binding = cartDraft.current;
     const stillCurrent = () => checkoutKey === checkoutReviewKey.current && binding === cartDraft.current;
@@ -955,6 +1233,11 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
     try {
       await withCheckoutLock(checkoutKey, async () => {
         if (!stillCurrent()) return;
+        const current = readCheckoutReview(localStorage.getItem(checkoutKey));
+        if (!current || current.requestId !== checkoutReview.requestId || current.provider !== checkoutReview.provider) {
+          setCheckoutReview(current);
+          return;
+        }
         const { error } = await withDeadline(() => supabase.rpc('pos_abandon_checkout', { p_request: checkoutReview.requestId }));
         if (error) throw new Error(errorMessage(error));
         if(!checkoutReview.payload?.phone_order_id)binding?.complete();
@@ -995,9 +1278,84 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
 
   const catalogNotice = (catalogStale || catalogCheckError) && <div role="status" className="relative z-10 flex flex-wrap items-center gap-3 border-b border-amber-200 bg-amber-50 px-5 py-3 text-sm text-amber-950"><span>{catalogStale ? 'El menú cambió. Actualiza y revisa el pedido antes de cobrar.' : catalogCheckError} {(selectedFamily || selectedProduct || showCheckoutModal) && 'Cierra la ventana actual para actualizar.'}{checkoutReview && 'Primero resuelve la venta pendiente.'}</span><button type="button" className="rounded-xl border bg-white px-4 py-2 font-semibold disabled:opacity-50" disabled={loading || !!selectedFamily || !!selectedProduct || showCheckoutModal || !!checkoutReview || isProcessingCheckout || isClosingShift || savingExpense || openingShift} onClick={refreshCatalog}>Actualizar menú</button></div>;
   const printStatus = <PrintDispatch key={printCheckoutKey} checkoutKey={printCheckoutKey} latestOrderId={savedSale?.id??phonePrintId} />;
+  const clipReview = checkoutReview?.provider === 'clip' || checkoutReview?.provider === 'clip-manual';
+  const parkedDetail=parkedClips.find(payment=>payment.requestId===parkedDetailId);
+  const clipReviewNotice = (parkedClipError || parkedClips.length>0) && <div role="status" className="phone-order-notice">
+    <div><strong>{parkedClips.length===1?'Pago Clip pendiente':parkedClips.length>1?`${parkedClips.length} pagos Clip pendientes`:'Clip no disponible'}</strong>
+      <span>{parkedClips.length===1 && <>{parkedClips[0].pagerNumber!=null?`Control #${parkedClips[0].pagerNumber} · `:''}${parkedClips[0].total.toFixed(2)} MXN. </>}{(parkedClipError || parkedBlocksCard) && 'Por ahora, cobra en efectivo.'}</span></div>
+    <button type="button" disabled={isProcessingCheckout || showCheckoutModal || showPostSaleModal} onClick={()=>{
+      if (!parkedClips.length) { refreshParkedClip.current(); return; }
+      setParkedActionError('');
+      setParkedDetailId(parkedClips.length===1?parkedClips[0].requestId:'');
+    }}>{parkedClips.length===1?'Ver pago':parkedClips.length?'Ver pagos':'Actualizar'}</button>
+  </div>;
+  const clipReaderStatus = !smoothies && (clipEnabled || clipConfigured || clipReview || parkedClips.length>0)
+    ? <ClipReaderStatus status={reader} paymentPending={clipReview || parkedBlocksCard} automaticOff={!clipEnabled} /> : null;
+  const clipPaymentStatus = checkoutReview?.provider === 'clip' && checkoutReview.requestId && checkoutReview.payload && (
+    <ClipPaymentStatus key={checkoutReview.requestId} requestId={checkoutReview.requestId} total={checkoutReview.total} manualOnly={checkoutReview.clipMode==='manual'} autoFallback={automaticClipRequest===checkoutReview.requestId}
+      onReady={send => void processCheckout(undefined,undefined,{requestId:checkoutReview.requestId!,send})}
+      onHandoff={() => changeClipHandoff(checkoutReview.requestId!)}
+      onRecordManual={() => void processCheckout(checkoutReview.requestId)}
+      onReviewLater={parkedClipError?undefined:parkClip}
+      onDiscard={() => returnUnpaidClip(checkoutReview.requestId!)}/>
+  );
+  const checkoutRecovery = checkoutReview && !clipReview && !isProcessingCheckout && (
+    <div role="alert" className="mb-4 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950">
+      <p className="font-bold">Venta sin confirmar{checkoutReview.ticketNumber != null ? ` · Folio ${checkoutReview.ticketNumber}` : ''}</p>
+      <p>No vuelvas a cobrar al cliente. Comprueba esta venta antes de continuar.</p>
+      <p>Importe: ${checkoutReview.total.toFixed(2)} · Inicio: {checkoutReview.startedAt}</p>
+      {checkoutReview.requestId && checkoutReview.payload && <button type="button" className="mt-2 min-h-11 rounded-xl bg-[#0066cc] px-4 py-2 font-semibold text-white" onClick={() => void processCheckout()}>Comprobar venta</button>}
+
+      <div className="mt-2 flex gap-4">
+        <a href="/admin/ventas" target="_blank" rel="noopener noreferrer" className="font-semibold underline">Revisar historial</a>
+        {checkoutReview.requestId && !checkoutReview.provider && <button className="font-semibold underline" onClick={handleDiscardCheckout}>Quitar pedido pendiente</button>}
+        {!checkoutReview.requestId && <button className="font-semibold underline" onClick={() => {
+          if (!confirm('¿El responsable ya revisó esta venta? Se vaciará el pedido para evitar cobrarlo de nuevo.')) return;
+          try {
+            cartDraft.current?.complete();
+            localStorage.removeItem(checkoutReviewKey.current);
+            clearCart();
+            setShowCheckoutModal(false);
+            setCheckoutReview(null);
+          } catch { alert('No se pudo guardar la revisión. El cobro sigue pendiente.'); }
+        }}>El responsable ya la revisó</button>}
+      </div>
+    </div>
+  );
   const RegisterView = appearance === 'workspace' ? WorkspaceRegister : PrototypeRegister;
   const CheckoutView = appearance === 'workspace' ? WorkspaceCheckout : PrototypeCheckout;
   const PaymentView=selectedPhoneOrder?WorkspaceCheckout:CheckoutView;
+  const sharedCajaPayment = appearance === 'workspace' && !smoothies;
+  const checkoutProps = {
+    total:checkoutTotal,method:paymentMethod,mxn:amountReceivedMXN,usd:amountReceivedUSD,exchangeRate:parseAmount(exchangeRate),
+    pagerNumber:selectedPhoneOrder?null:pagerNumber,onPagerNumber:selectedPhoneOrder||smoothies?undefined:setPagerNumber,
+    smoothies,clipEnabled,onClipCard:clipEnabled || parkedBlocksCard ? beginCardPayment : undefined,clipCardBlocked,
+    onManualCard:clipEnabled && !parkedBlocksCard ? beginManualCardPayment : undefined,
+    phoneOrderLabel:selectedPhoneOrder?`Pedido por teléfono #${selectedPhoneOrder.folio} · ${selectedPhoneOrder.contact_name}`:undefined,
+    orderType:selectedPhoneOrder?.snapshot.order_type??orderType,note:selectedPhoneOrder?.snapshot.order_note??orderNote,
+    busy:isProcessingCheckout,insufficient:isPaymentInsufficient,onMethod:(method:string)=>{
+      if(method===paymentMethod)return;
+      setPaymentMethod(method);setAmountReceivedMXN('');setAmountReceivedUSD('');
+    },
+    onMXN:setAmountReceivedMXN,onUSD:setAmountReceivedUSD,onOrderType:selectedPhoneOrder?()=>{}:setOrderType,
+    onNote:selectedPhoneOrder?()=>{}:setOrderNote,onConfirm:()=>void processCheckout(),
+    onClose:()=>{setShowCheckoutModal(false);setSelectedPhoneOrder(null);},
+  };
+  const clipContent = clipReview && (isProcessingCheckout || !clipPaymentStatus
+    ? <div className="workspace-dialog-content caja-clip-content" aria-busy={isProcessingCheckout}>
+        <strong className="caja-clip-amount">{new Intl.NumberFormat('es-MX',{style:'currency',currency:'MXN'}).format(checkoutReview.total)} <small className="text-lg">MXN</small></strong>
+        <p role="status" className="text-base font-semibold">{isProcessingCheckout?'Revisando pago…':manualRecordError || 'Revisa la venta antes de volver a cobrar.'}</p>
+        {!isProcessingCheckout && <button type="button" className="workspace-primary" onClick={() => void processCheckout()}>Comprobar venta</button>}
+      </div>
+    : clipPaymentStatus);
+  const savedWorkspaceContent = showPostSaleModal && appearance==='workspace' && <>
+    <div className="workspace-dialog-content"><p className="workspace-caption">{smoothies?'Pedido':'Folio'} #{savedSale?.ticket_number ?? lastOrderId}</p><p className="workspace-sale-total">${(savedSale?.total ?? getTotal()).toFixed(2)} MXN</p>
+      {smoothies && savedSale && ['efectivo','mixto'].includes(savedSale.payment_method) && <p>Cambio: ${Number(savedSale.change_mxn).toFixed(2)} MXN</p>}
+      {savedSale?.pager_number != null && <p className="font-bold">Entregar control #{savedSale.pager_number}</p>}
+      <p>Consulta el estado en Impresión.</p>
+      {printStatus}
+    </div><footer><button className="workspace-primary" onClick={handleNextOrder}>Nueva venta</button></footer>
+  </>;
   const customizationProps = {
     steps: dynamicSteps, index: customizationStep, extras: activeExtras,
     dbExtras: selectedProduct ? dbExtras.filter(e => e.active && extraAppliesToProduct(e, selectedProduct.id)) : [],
@@ -1271,7 +1629,7 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
         </WorkspaceDialog>
       )}
 
-      {appearance!=='owner' ? <RegisterView products={products} items={items} total={getTotal()} search={searchTerm} onSearch={setSearchTerm}
+      {appearance!=='owner' ? <RegisterView clipStatus={clipReaderStatus} products={products} items={items} total={getTotal()} search={searchTerm} onSearch={setSearchTerm}
         favoriteProductIds={favoriteProductIds} favoritesError={favoritesError} favoritesLoading={favoritesLoading} onRetryFavorites={()=>{setFavoritesLoading(true);setFavoritesError('');setFavoritesAttempt(value=>value+1);}}
         recentTicketsContent={<RecentTickets key={drawerActor} onReprint={ticket=>void reprintHistoricalTicket(ticket)} disabled={isProcessingCheckout || isClosingShift}/>}
         userName={userName} isAdmin={isAdmin} disabled={loading||!!loadError||!!draftError||!!customerError||customerRestoring||!!checkoutReview||isClosingShift||isProcessingCheckout||phoneBusy||!!phonePending||!!phoneError}
@@ -1281,7 +1639,7 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
         customerSearchError={customerSearchError} customerSearching={customerSearching} onRetryCustomerSearch={()=>void handleCustomerSearchInput(customerSearch)} customer={activeCustomer} customerSearch={customerSearch} onCustomerSearch={handleCustomerSearchInput} suggestions={customerSuggestions} onCustomer={selectCustomer}
         onNewCustomer={handleOpenCustomerModal} onRemoveCustomer={()=>{setCustomerId(null);setActiveCustomer(null);setCustomerRestoring(false);setCustomerError(null);}}
         orderType={orderType} onOrderType={setOrderType} orderNote={orderNote} onOrderNote={setOrderNote} pagerNumber={pagerNumber} onPagerNumber={smoothies?undefined:setPagerNumber} phoneOrder={phoneOrder} onPhoneOrder={()=>{setPhoneOrder(true);if(items.length)setShowPhoneContact(true);}} onPhoneOrders={smoothies?undefined:()=>setShowPhoneOrders(true)} onReprint={ticket=>void reprintHistoricalTicket(ticket)} notices={<>
-        {phoneNotice}
+        {clipReviewNotice}{phoneNotice}
         {catalogNotice}
         {!showPostSaleModal && printStatus}
         {loadError && (
@@ -1314,33 +1672,11 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
             </div>
           </div>
         )}
-        {checkoutReview && !isProcessingCheckout && (
-          <div role="alert" className="mb-4 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950">
-            <p className="font-bold">Venta sin confirmar{checkoutReview.ticketNumber != null ? ` · Folio ${checkoutReview.ticketNumber}` : ''}</p>
-            <p>No vuelvas a cobrar al cliente. Comprueba esta venta antes de continuar.</p>
-            <p>Importe: ${checkoutReview.total.toFixed(2)} · Inicio: {checkoutReview.startedAt}</p>
-            {checkoutReview.requestId && checkoutReview.payload && <button type="button" className="mt-2 min-h-11 rounded-xl bg-[#0066cc] px-4 py-2 font-semibold text-white" onClick={processCheckout}>Comprobar venta</button>}
-            {checkoutReview.provider==='clip' && checkoutReview.requestId && <ClipPaymentStatus requestId={checkoutReview.requestId} onReady={() => void processCheckout()}/>}
-            <div className="mt-2 flex gap-4">
-              <a href="/admin/ventas" target="_blank" rel="noopener noreferrer" className="font-semibold underline">Revisar historial</a>
-              {checkoutReview.requestId && <button className="font-semibold underline" onClick={handleDiscardCheckout}>Quitar pedido pendiente</button>}
-              {!checkoutReview.requestId && <button className="font-semibold underline" onClick={() => {
-                if (!confirm('¿El responsable ya revisó esta venta? Se vaciará el pedido para evitar cobrarlo de nuevo.')) return;
-                try {
-                  cartDraft.current?.complete();
-                  localStorage.removeItem(checkoutReviewKey.current);
-                  clearCart();
-                  setShowCheckoutModal(false);
-                  setCheckoutReview(null);
-                } catch { alert('No se pudo guardar la revisión. El cobro sigue pendiente.'); }
-              }}>El responsable ya la revisó</button>}
-            </div>
-          </div>
-        )}
+        {checkoutRecovery}
         </>}/> : <>
       {/* POS PRINCIPAL */}
       <div className="flex-1 flex flex-col p-8 overflow-hidden">
-        {phoneNotice}<button type="button" className="workspace-tickets" onClick={()=>setShowPhoneOrders(true)}>Pedidos por cobrar</button>
+        {clipReviewNotice}{phoneNotice}<button type="button" className="workspace-tickets" onClick={()=>setShowPhoneOrders(true)}>Pedidos por cobrar</button>
         {catalogNotice}
         {!showPostSaleModal && printStatus}
         {loadError && (
@@ -1373,32 +1709,12 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
             </div>
           </div>
         )}
-        {checkoutReview && !isProcessingCheckout && (
-          <div role="alert" className="mb-4 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950">
-            <p className="font-bold">Venta sin confirmar{checkoutReview.ticketNumber != null ? ` · Folio ${checkoutReview.ticketNumber}` : ''}</p>
-            <p>No vuelvas a cobrar al cliente. Comprueba esta venta antes de continuar.</p>
-            <p>Importe: ${checkoutReview.total.toFixed(2)} · Inicio: {checkoutReview.startedAt}</p>
-            {checkoutReview.requestId && checkoutReview.payload && <button type="button" className="mt-2 min-h-11 rounded-xl bg-[#0066cc] px-4 py-2 font-semibold text-white" onClick={processCheckout}>Comprobar venta</button>}
-            <div className="mt-2 flex gap-4">
-              <a href="/admin/ventas" target="_blank" rel="noopener noreferrer" className="font-semibold underline">Revisar historial</a>
-              {checkoutReview.requestId && <button className="font-semibold underline" onClick={handleDiscardCheckout}>Quitar pedido pendiente</button>}
-              {!checkoutReview.requestId && <button className="font-semibold underline" onClick={() => {
-                if (!confirm('¿El responsable ya revisó esta venta? Se vaciará el pedido para evitar cobrarlo de nuevo.')) return;
-                try {
-                  cartDraft.current?.complete();
-                  localStorage.removeItem(checkoutReviewKey.current);
-                  clearCart();
-                  setShowCheckoutModal(false);
-                  setCheckoutReview(null);
-                } catch { alert('No se pudo guardar la revisión. El cobro sigue pendiente.'); }
-              }}>El responsable ya la revisó</button>}
-            </div>
-          </div>
-        )}
+        {checkoutRecovery}
         <header className="mb-8 flex justify-between items-center">
           <div>
             <Image src="/receipt-branding/carinito-logo-v1.jpg" width={40} height={40} unoptimized alt={posProfile.brand} className="h-10 w-10 rounded-full object-cover" />
           </div>
+          {clipReaderStatus}
 
           <div className="flex items-center gap-4">
 
@@ -1571,10 +1887,28 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
       </div>
 
       </>}
-      {showCheckoutModal&&(appearance!=='owner'||selectedPhoneOrder)&&<PaymentView total={checkoutTotal} method={paymentMethod} mxn={amountReceivedMXN} usd={amountReceivedUSD} exchangeRate={parseAmount(exchangeRate)}
-        pagerNumber={selectedPhoneOrder?null:pagerNumber} onPagerNumber={selectedPhoneOrder||smoothies?undefined:setPagerNumber} smoothies={smoothies} clipEnabled={clipEnabled} phoneOrderLabel={selectedPhoneOrder?`Pedido por teléfono #${selectedPhoneOrder.folio} · ${selectedPhoneOrder.contact_name}`:undefined}
-        orderType={selectedPhoneOrder?.snapshot.order_type??orderType} note={selectedPhoneOrder?.snapshot.order_note??orderNote} busy={isProcessingCheckout} insufficient={isPaymentInsufficient} onMethod={method=>{if(method===paymentMethod)return;setPaymentMethod(method);setAmountReceivedMXN('');setAmountReceivedUSD('');}}
-        onMXN={setAmountReceivedMXN} onUSD={setAmountReceivedUSD} onOrderType={selectedPhoneOrder?()=>{}:setOrderType} onNote={selectedPhoneOrder?()=>{}:setOrderNote} onConfirm={()=>void processCheckout()} onClose={()=>{setShowCheckoutModal(false);setSelectedPhoneOrder(null);}}/>}
+      {sharedCajaPayment && (showCheckoutModal || clipReview || showPostSaleModal) && <WorkspaceCheckout {...checkoutProps} animatePayment
+        paymentStage={clipReview ? {kind:'clip',content:clipContent} : showPostSaleModal ? {kind:'saved',content:savedWorkspaceContent,onClose:handleNextOrder} : undefined}/>}
+      {!sharedCajaPayment && clipReview && <WorkspaceDialog title="Pago con tarjeta" className="caja-clip-dialog">{clipContent}</WorkspaceDialog>}
+      {parkedDetailId!==null && !clipReview && !showCheckoutModal && !showPostSaleModal && <WorkspaceDialog
+        title="Pagos Clip pendientes" className="caja-clip-dialog" onClose={()=>setParkedDetailId(null)}>
+        {parkedDetail && parkedDetail.state!=='completed' ? <>
+          {parkedActionError && <p role="alert" className="px-6 pt-3">{parkedActionError}</p>}
+          <ClipPaymentStatus key={parkedDetail.requestId} requestId={parkedDetail.requestId} total={parkedDetail.total} parked
+            onReady={send=>{if (send!==true) { refreshParkedClip.current(); setParkedDetailId(null); }}}
+            onHandoff={()=>updateParkedClip(parkedDetail.requestId,'manual')}
+            onRecordManual={()=>void updateParkedClip(parkedDetail.requestId,'record-card').catch(()=>setParkedActionError('Revisa si el pago quedó guardado.'))}
+            onRecordCash={async()=>{await updateParkedClip(parkedDetail.requestId,'record-cash');}}
+            onDiscard={async()=>{await updateParkedClip(parkedDetail.requestId,'unpaid');}}/>
+        </> : <div className="workspace-dialog-content">
+          {parkedDetail?.state==='completed' && <p>{parkedDetail.order?.status==='cancelled' ? 'Venta cancelada.' : 'Venta guardada. Preparando ticket.'}</p>}
+          {!parkedDetail && !parkedClips.length && <p>No hay pagos pendientes.</p>}
+          {!parkedDetail && parkedClips.map(payment=><button className="mb-2 w-full" type="button" key={payment.requestId} onClick={()=>{setParkedActionError('');setParkedDetailId(payment.requestId);}}>
+            {payment.pagerNumber!=null?`Control #${payment.pagerNumber} · `:''}${payment.total.toFixed(2)} MXN
+          </button>)}
+        </div>}
+      </WorkspaceDialog>}
+      {!sharedCajaPayment && showCheckoutModal && !clipReview && (appearance!=='owner'||selectedPhoneOrder) && <PaymentView {...checkoutProps}/>}
       {(selectedFamily || (appearance === 'workspace' && selectedProduct)) && <WorkspaceCustomization
         {...customizationProps} product={selectedProduct} family={selectedFamily} onVariant={handleVariant}
         smoothies={smoothies && !editingItemId && selectedProduct && isSmoothie(selectedProduct) ? cards.filter(isSmoothie) : undefined}
@@ -1584,7 +1918,7 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
       {!selectedFamily && selectedProduct && appearance === 'prototype' && <PrototypeCustomization
         {...customizationProps} product={selectedProduct} />}
       {/* 🟢 CHECKOUT DIVIDIDO EN 2 PASOS */}
-      {showCheckoutModal && appearance==='owner'&&!selectedPhoneOrder && (
+      {showCheckoutModal && !clipReview && appearance==='owner'&&!selectedPhoneOrder && (
         <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[110] flex items-center justify-center p-4">
           <div className="bg-white rounded-[32px] w-full max-w-[500px] shadow-2xl p-8 animate-in zoom-in-95 duration-200">
 
@@ -1652,7 +1986,8 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
                     <label className="text-[10px] font-black uppercase text-[#86868b] tracking-widest block mb-3">Método de Pago</label>
                     <div className="grid grid-cols-3 gap-3">
                       {['Efectivo', 'Mixto', 'Tarjeta'].map(method => (
-                         <button key={method} onClick={() => {
+                         <button key={method} disabled={isProcessingCheckout || (method === 'Tarjeta' && (parkedBlocksCard || (clipEnabled && clipCardBlocked)))} onClick={() => {
+                              if (method === 'Tarjeta' && clipEnabled) { beginCardPayment(); return; }
                               setPaymentMethod(method);
                               if (method === 'Tarjeta' || method === 'Otro') { setAmountReceivedMXN(getTotal()); setAmountReceivedUSD(''); }
                               else { setAmountReceivedMXN(''); setAmountReceivedUSD(''); }
@@ -1661,6 +1996,7 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
                           </button>
                       ))}
                     </div>
+                    {clipEnabled && <button type="button" className="mt-2 min-h-11 text-sm font-semibold text-[#0069dd]" disabled={isProcessingCheckout || !validPagerNumber(pagerNumber)} onClick={beginManualCardPayment}>Cobrar en Clip</button>}
                  </div>
 
                  <div className="space-y-3 mb-8">
@@ -1697,8 +2033,8 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
                     )}
                  </div>
 
-                 <button onClick={processCheckout} disabled={isProcessingCheckout || isPaymentInsufficient || !validPagerNumber(pagerNumber)} className="w-full bg-[#1d1d1f] text-white h-16 rounded-[20px] font-bold text-lg flex justify-center items-center gap-2 shadow-xl hover:bg-black active:scale-95 transition-all">
-                    {isProcessingCheckout ? <Loader2 className="animate-spin" /> : <><CheckCircle2 size={22}/> Confirmar pago</>}
+                 <button onClick={() => void processCheckout()} disabled={isProcessingCheckout || isPaymentInsufficient || !validPagerNumber(pagerNumber)} className="w-full bg-[#1d1d1f] text-white h-16 rounded-[20px] font-bold text-lg flex justify-center items-center gap-2 shadow-xl hover:bg-black active:scale-95 transition-all">
+                    {isProcessingCheckout ? <Loader2 className="animate-spin" /> : <><CheckCircle2 size={22}/> {paymentMethod === 'Tarjeta' && clipEnabled ? 'Enviar a CLIP' : 'Confirmar pago'}</>}
                  </button>
                </div>
              )}
@@ -1706,14 +2042,7 @@ export default function POSPage({appearance='workspace',clipEnabled=false,smooth
         </div>
       )}
 
-      {showPostSaleModal && appearance==='workspace' && <WorkspaceDialog title="Venta guardada" onClose={handleNextOrder} className={`workspace-sale${smoothies ? ' smoothie-sale' : ''}`}>
-        <div className="workspace-dialog-content"><p className="workspace-caption">{smoothies?'Pedido':'Folio'} #{savedSale?.ticket_number ?? lastOrderId}</p><p className="workspace-sale-total">${(savedSale?.total ?? getTotal()).toFixed(2)} MXN</p>
-          {smoothies && savedSale && ['efectivo','mixto'].includes(savedSale.payment_method) && <p>Cambio: ${Number(savedSale.change_mxn).toFixed(2)} MXN</p>}
-          {savedSale?.pager_number != null && <p className="font-bold">Entregar control #{savedSale.pager_number}</p>}
-          <p>Consulta el estado en Impresión.</p>
-          {printStatus}
-        </div><footer><button className="workspace-primary" onClick={handleNextOrder}>Nueva venta</button></footer>
-      </WorkspaceDialog>}
+      {!sharedCajaPayment && savedWorkspaceContent && <WorkspaceDialog title="Venta guardada" onClose={handleNextOrder} className={`workspace-sale${smoothies ? ' smoothie-sale' : ''}`}>{savedWorkspaceContent}</WorkspaceDialog>}
       {showPostSaleModal && appearance!=='workspace' && (
         <div className="fixed inset-0 z-[120] flex items-center justify-center p-6 animate-in fade-in duration-500">
           <div className="absolute inset-0 bg-[#0071e3]/80 backdrop-blur-3xl" />

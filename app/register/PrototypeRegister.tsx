@@ -29,6 +29,7 @@ interface RegisterProps{
   onNewCustomer:()=>void;onRemoveCustomer:()=>void;orderType:string;onOrderType:(s:string)=>void;
   onReprint:(ticket?:string)=>void;notices:ReactNode;
   favoriteProductIds?:readonly string[];favoritesError?:string;recentTicketsContent?:ReactNode;
+  clipStatus?:ReactNode;
   favoritesLoading?:boolean;onRetryFavorites?:()=>void;
   pagerNumber?:number|null;onPagerNumber?:(value:number|null)=>void;
   phoneOrder?:boolean;onPhoneOrder?:()=>void;onPhoneOrders?:()=>void;
@@ -44,7 +45,7 @@ export default function PrototypeRegister(p:RegisterProps){
   const search=(s:string)=>{setPage(0);p.onSearch(s);};
   return <div className="prototype-register">
     <header className="prototype-topbar"><div className="prototype-brand"><span>C</span>Cariñito Mío</div><nav aria-label="Caja"><button aria-pressed={sheet!=='orders'} onClick={()=>setSheet('')}>Caja</button><button onClick={()=>setSheet('orders')}>Órdenes</button>{p.onPhoneOrders&&<button onClick={p.onPhoneOrders}>Pedidos por cobrar</button>}</nav>
-      <div className="prototype-topright"><span>{p.userName}</span><button onClick={()=>{void document.documentElement.requestFullscreen?.().catch(()=>{});}}>Pantalla completa</button>{p.isAdmin&&<a href="/admin" target="_blank" rel="noreferrer">Administración</a>}{p.onHandoff&&<button onClick={p.onHandoff}>Cambiar cajero</button>}<button onClick={p.onCloseShift}>Terminar turno</button></div>
+      <div className="prototype-topright"><span>{p.userName}</span><button onClick={()=>{void document.documentElement.requestFullscreen?.().catch(()=>{});}}>Pantalla completa</button>{p.isAdmin&&<a href="/admin" target="_blank" rel="noreferrer">Administración</a>}{p.onHandoff&&<button onClick={p.onHandoff}>Cambiar cajero</button>}<button onClick={p.onCloseShift}>Terminar turno</button>{p.clipStatus}</div>
     </header>
     <div className="prototype-notices">{p.notices}</div>
     <main className="prototype-workspace">
@@ -92,11 +93,11 @@ export function PrototypeCustomization({product,steps,index,extras,dbExtras,note
   </Sheet>;
 }
 
-export function PrototypeCheckout({total,method,mxn,usd,exchangeRate,orderType,note,busy,insufficient,onMethod,onMXN,onUSD,onOrderType,onNote,onConfirm,onClose,pagerNumber,onPagerNumber,clipEnabled,phoneOrderLabel}:{
+export function PrototypeCheckout({total,method,mxn,usd,exchangeRate,orderType,note,busy,insufficient,onMethod,onMXN,onUSD,onOrderType,onNote,onConfirm,onClose,pagerNumber,onPagerNumber,clipEnabled,onClipCard,clipCardBlocked,onManualCard,phoneOrderLabel}:{
   total:number;method:string;mxn:string|number;usd:string|number;exchangeRate:number;orderType:string;note:string;busy:boolean;insufficient:boolean;
   onMethod:(s:string)=>void;onMXN:(s:string)=>void;onUSD:(s:string)=>void;onOrderType:(s:string)=>void;onNote:(s:string)=>void;onConfirm:()=>void;onClose:()=>void;
   pagerNumber?:number|null;onPagerNumber?:(value:number|null)=>void;clipEnabled?:boolean;
-  phoneOrderLabel?:string;
+  phoneOrderLabel?:string;onClipCard?:()=>void;clipCardBlocked?:boolean;onManualCard?:()=>void;
 }){
   const [currency,setCurrency]=useState<'MXN'|'USD'>('MXN'),[confirmed,setConfirmed]=useState(false),[notes,setNotes]=useState(false);
   const cash=method==='Efectivo'||method==='Mixto',received=receivedCashMXN(Number(mxn||0),Number(usd||0),exchangeRate);
@@ -108,8 +109,9 @@ export function PrototypeCheckout({total,method,mxn,usd,exchangeRate,orderType,n
       <div className="prototype-service">{['En Local','Para Llevar'].map(t=><button key={t} disabled={busy||!!phoneOrderLabel} aria-pressed={orderType===t} onClick={()=>onOrderType(t)}>{t==='En Local'?'Para aquí':'Para llevar'}</button>)}</div>
       <button disabled={busy||!!phoneOrderLabel} onClick={()=>setNotes(!notes)}>Notas de la orden{note?' · añadidas':''}</button>
       {notes&&<><textarea aria-label="Notas de la orden" disabled={busy} value={note} onChange={e=>onNote(e.target.value)} maxLength={1000}/><TouchKeyboard value={note} onChange={onNote}/></>}
-      <div className="prototype-options prototype-payment-methods">{['Efectivo','Mixto','Tarjeta'].map(m=><button key={m} disabled={busy} aria-pressed={method===m} onClick={()=>{onMethod(m);setConfirmed(false);}}>{m==='Mixto'?'MXN + USD':m}</button>)}</div>
-      {method==='Tarjeta'&&!clipEnabled&&<label className="prototype-card-confirm"><input type="checkbox" disabled={busy} checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/>Confirmé el cobro aprobado en la terminal.</label>}
+      <div className="prototype-options prototype-payment-methods">{['Efectivo','Mixto','Tarjeta'].map(m=><button key={m} disabled={busy||(m==='Tarjeta'&&!!onClipCard&&(clipCardBlocked||(!phoneOrderLabel&&!validPagerNumber(pagerNumber))))} aria-pressed={method===m} onClick={()=>{if(m==='Tarjeta'&&onClipCard){onClipCard();return;}onMethod(m);setConfirmed(false);}}>{m==='Mixto'?'MXN + USD':m}</button>)}</div>
+      {onManualCard && <button type="button" disabled={busy || (!phoneOrderLabel&&!validPagerNumber(pagerNumber))} onClick={onManualCard}>Cobrar en Clip</button>}
+      {method==='Tarjeta'&&!clipEnabled&&<label className="prototype-card-confirm"><input type="checkbox" disabled={busy} checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/>Pago aprobado por terminal</label>}
       {phoneOrderLabel?<p className="phone-order-state">{phoneOrderLabel} · Paga al recoger</p>:onPagerNumber&&<PagerPicker value={pagerNumber??null} onChange={onPagerNumber} disabled={busy}/>}
       {cash&&<><div className="prototype-service">{['MXN','USD'].map(c=><button key={c} disabled={busy} aria-pressed={currency===c} onClick={()=>setCurrency(c as 'MXN'|'USD')}>{c}</button>)}</div>
         <label>Recibido MXN<input inputMode="decimal" disabled={busy} value={mxn} onFocus={()=>setCurrency('MXN')} onChange={e=>onMXN(e.target.value)}/></label><label>Recibido USD<input inputMode={wholeUSD?'numeric':'decimal'} disabled={busy} value={usd} onFocus={()=>setCurrency('USD')} onChange={e=>{if(!wholeUSD||/^\d{0,8}$/.test(e.target.value))onUSD(e.target.value);}}/></label>

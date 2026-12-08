@@ -10,7 +10,7 @@ function cancellation(change: Record<string, unknown> = {}, attached = true, res
   const request = randomUUID(), actor = randomUUID(), provider = `pinpad-${randomUUID()}`;
   const payment = { request_id: request, actor_id: actor, state: attached ? 'pending' : 'dispatching',
     terminal_serial: config.serial, provider_id: attached ? provider : null, webhook_key: randomUUID(),
-    quote: { total: 50 }, hints: [provider], result: null };
+    quote: { total: 50 }, hints: [provider], result: null, evidence: null as unknown };
   const settlements: Record<string, unknown>[] = [];
   let posts = 0;
   const db = { rpc: async (name: string, args: Record<string, unknown>) => {
@@ -23,6 +23,7 @@ function cancellation(change: Record<string, unknown> = {}, attached = true, res
       settlements.push(args);
       assert.equal(args.p_outcome, 'failed');
       payment.state = 'failed';
+      payment.evidence = args.p_evidence;
     } else assert.fail(`Unexpected RPC ${name}`);
     return { data: null, error: null };
   } } as unknown as Pick<SupabaseClient, 'rpc'>;
@@ -44,7 +45,7 @@ test('authenticated canceled/rejected requests may omit totals only with complet
       await t.test(`${status}: ${JSON.stringify(totals)}`, async () => {
         const h = cancellation({ status, ...totals });
         const result = await h.gateway.status(h.request, h.actor);
-        assert.equal(result.state, 'failed');
+        assert.equal(result.state, status === 'CANCELED' ? 'canceled' : 'failed');
         assert.equal(h.settlements.length, 1);
         assert.deepEqual(h.settlements[0].p_evidence, { reference: `pos-${h.request}`, amount_cents: 5000,
           paid_cents: 0, tip_cents: 0, currency: 'MXN', device: config.serial, status, transaction: '' });
@@ -56,11 +57,89 @@ test('authenticated canceled/rejected requests may omit totals only with complet
   }
 });
 
+test('a sparse Clip cancellation requires an explicit confirmation that the card was never presented', async () => {
+  const h = cancellation({ detail: undefined });
+  assert.equal((await h.gateway.status(h.request, h.actor)).state, 'canceled_before_card_review');
+  assert.equal(h.settlements.length, 0);
+  assert.equal((await h.gateway.status(h.request, h.actor, undefined, true)).state, 'canceled');
+  assert.equal((h.settlements[0].p_evidence as Record<string,unknown>).confirmation_source, 'operator_confirmed_before_card');
+  assert.equal((await h.gateway.status(h.request, h.actor, undefined, true)).state, 'canceled');
+  assert.equal(h.settlements.length, 1);
+  assert.equal(h.posts, 0);
+});
+
+const sparseChipRejection = {
+  status:'REJECTED',error:{code:'CD-CHIP-CANNOT-READ'},is_split_payment_enabled:false,detail:undefined,
+};
+
+test('the observed paused PinPad rejection requires an explicit before-card confirmation', async () => {
+  const paused = {status:'REJECTED',error:{code:'TX-CANCELLED-BY-PAUSE'},detail:undefined};
+  const h = cancellation(paused);
+  assert.equal((await h.gateway.status(h.request,h.actor)).state,'canceled_before_card_review');
+  assert.equal(h.settlements.length,0);
+  assert.equal((await h.gateway.status(h.request,h.actor,undefined,true)).state,'failed');
+  const evidence = h.settlements[0].p_evidence as Record<string,unknown>;
+  assert.equal(evidence.confirmation_source,'operator_confirmed_before_card');
+  assert.equal(evidence.provider_rejection_code,'TX-CANCELLED-BY-PAUSE');
+  assert.equal(h.posts,0);
+  for (const contradiction of [{paid_amount:50},{is_split_payment_enabled:true},{receipt_number:'receipt'}]) {
+    const conflict = cancellation({...paused,...contradiction});
+    assert.equal((await conflict.gateway.status(conflict.request,conflict.actor,undefined,true)).state,'review');
+    assert.equal(conflict.settlements.length,0);
+  }
+});
+
+test('the exact non-split chip rejection closes the original attempt without another provider charge', async () => {
+  const h = cancellation(sparseChipRejection);
+  const result = await h.gateway.status(h.request,h.actor);
+  assert.equal(result.state,'failed');
+  assert.equal(result.failureReason,'chip_unreadable');
+  assert.deepEqual(h.settlements[0].p_evidence,{
+    reference:`pos-${h.request}`,amount_cents:5000,paid_cents:0,tip_cents:0,currency:'MXN',device:config.serial,
+    status:'REJECTED',transaction:'',provider_rejection_code:'CD-CHIP-CANNOT-READ',confirmation_source:'pinpad_single_intent_chip_read_rejection',
+  });
+  assert.deepEqual(await h.gateway.start(h.request,h.actor),result);
+  assert.equal(h.settlements.length,1);
+  assert.equal(h.posts,0);
+});
+
+test('unknown or conflicting chip failures stay on the original attempt without offering a manual charge', async () => {
+  for (const change of [{error:{code:'RE-UNKNOWN'}},{error:undefined},{status:'PENDING'},
+    {pinpad_request_id:`pinpad-${randomUUID()}`},{reference:'other'},{amount:'49.00'},{serial_number_pos:'OTHER'},
+    {is_split_payment_enabled:true},{is_split_payment_enabled:undefined},{is_retry_enabled:true},
+    {amount_paid:'1.00'},{paid_amount:1},{captured_amount:1},{amount_captured:1},{amount_refunded:1},{tip_amount:1},
+    {transaction_id:randomUUID()},{receipt_no:'other-receipt'},{detail:{results:[{status:'approved',paid_amount:50}]}}]) {
+    const h=cancellation({...sparseChipRejection,...change});
+    const result=await h.gateway.status(h.request,h.actor);
+    assert.equal(result.requestId,h.request);
+    assert.equal(result.failureReason,undefined);
+    assert.equal(h.payment.state,'pending');
+    assert.equal(h.settlements.length,0);
+    assert.equal(h.posts,0);
+  }
+});
+
+test('the before-card confirmation cannot override a changed or contradictory Clip response', async () => {
+  for (const change of [{status:'PENDING'}, {status:'APPROVED'}, {status:'REJECTED'}, {amount_paid:'1.00'},
+    {captured_amount:1}, {amount_refunded:1}, {receipt_no:'example'}, {transaction_id:randomUUID()},
+    {serial_number_pos:'ANOTHERREADER'}, {detail:{results:[]}}]) {
+    const h = cancellation({detail:undefined,...change});
+    const result = await h.gateway.status(h.request, h.actor, undefined, true);
+    assert.notEqual(result.state, 'canceled');
+    assert.notEqual(result.state, 'canceled_before_card_review');
+    assert.equal(h.settlements.length, 0);
+    assert.equal(h.posts, 0);
+  }
+});
+
 test('canceled identity, money and detail contradictions keep the original pending request', async t => {
   const cases: Record<string, unknown>[] = [
     { pinpad_request_id: `pinpad-${randomUUID()}` }, { reference: 'pos-another-request' }, { amount: '49.00' },
+    { serial_number_pos: 'ANOTHERREADER' }, { captured_amount: 1 }, { amount_refunded: 1 },
+    { paid_amount: '0.01' }, { amount_captured: '0.01' },
     { amount_paid: '0.01' }, { tip_amount: '0.01' }, { amount_paid: '' }, { tip_amount: 'not-money' },
     { amount_paid: {} }, { status: 'PENDING' }, { status: ['CANCELED'] },
+    { detail: { pages: { total: 2, total_results: 0 }, results: [] } },
     { detail: null }, { detail: { pages: { total_results: 1 }, results: [] } },
     { detail: { pages: { total_results: 0 } } },
     { detail: { pages: { total_results: 1 }, results: [{ status: 'approved', paid_amount: 0 }] } },
@@ -88,14 +167,14 @@ test('explicit non-paid transaction detail accepts string-valued zero without ac
   for (const status of ['canceled', 'rejected', 'declined']) {
     const h = cancellation({ detail: { pages: { total: 1, total_results: 1 },
       results: [{ status, paid_amount: '0.00', tip_amount: '0.00', amount_refunded: '0.00' }] } });
-    assert.equal((await h.gateway.status(h.request, h.actor)).state, 'failed');
+    assert.equal((await h.gateway.status(h.request, h.actor)).state, 'canceled');
     assert.equal(h.settlements.length, 1);
   }
 });
 
-test('missing or null paid/tip fields never qualify an approved payment', async t => {
+test('an approved payment still requires a paid total and rejects an invalid summary tip', async t => {
   for (const status of ['APPROVED', 'COMPLETED']) {
-    for (const totals of [{}, { amount_paid: null, tip_amount: null }, { amount_paid: '50.00' }, { tip_amount: '0.00' }]) {
+    for (const totals of [{}, { amount_paid: null, tip_amount: null }, { amount_paid: '50.00', tip_amount: '' }, { tip_amount: '0.00' }]) {
       await t.test(`${status}: ${JSON.stringify(totals)}`, async () => {
         const h = cancellation({ status, ...totals, detail: { pages: { total: 1, total_results: 1 },
           results: [{ transaction_id: randomUUID(), status: 'approved', currency: 'MXN', amount: 50,
@@ -110,7 +189,7 @@ test('missing or null paid/tip fields never qualify an approved payment', async 
 
 test('an unbound callback hint is attached only after matching authenticated cancellation lookup', async () => {
   const h = cancellation({}, false);
-  assert.equal((await h.gateway.status(h.request, h.actor)).state, 'failed');
+  assert.equal((await h.gateway.status(h.request, h.actor)).state, 'canceled');
   assert.equal(h.payment.provider_id, h.provider);
   assert.equal(h.settlements.length, 1);
   const wrong = cancellation({ reference: 'other' }, false);

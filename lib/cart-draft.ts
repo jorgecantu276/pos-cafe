@@ -136,6 +136,15 @@ export function bindCartDraft(options: { storage: Storage; userId: string; regis
     flush,
     checkCurrent: assertCurrent,
     requestId() { flush(); return id; },
+    renewCheckoutId(requestId:string) {
+      assertCurrent();
+      const saved = readCartDraft(expected,userId,registerId);
+      if (saved?.id !== requestId) return;
+      const next = crypto.randomUUID();
+      const encoded = JSON.stringify({...saved,id:next,revision:crypto.randomUUID()});
+      storage.setItem(key,encoded);
+      expected=encoded; id=next;
+    },
     complete,
     retireRequest(requestId:string) {
       if(!uuid.test(requestId))throw Error('No se pudo confirmar el pedido original.');

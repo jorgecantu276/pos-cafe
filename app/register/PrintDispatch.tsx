@@ -61,13 +61,17 @@ export default function PrintDispatch({ checkoutKey, latestOrderId }: { checkout
         // Independent orders can finish while another printer is slow.
         const outcomes = await Promise.allSettled([...pending].map(async orderId => {
           const sent = await request(orderId);
-          if (sent.jobs.length === (sent.expectedCopies??2)) forgetSalePrint(localStorage, checkoutKey, orderId);
+          if (sent.jobs.length > 0 && sent.jobs.length === (sent.expectedCopies??2)) {
+            forgetSalePrint(localStorage, checkoutKey, orderId);
+            if (active) window.dispatchEvent(new window.CustomEvent('pos-print-journaled', {detail:{checkoutKey,orderId}}));
+          }
         }));
         if (pending.size) result = await request();
         if (active) {
           setJobs(result.jobs); setMode(result.mode);setCanManage(result.canManage === true);
           const failure = outcomes.find(outcome => outcome.status === 'rejected');
-          pollNeeded = Boolean(failure) || result.jobs.some(job => ['queued', 'preparing', 'submitting'].includes(job.state));
+          pollNeeded = Boolean(failure) || pendingSalePrints(localStorage, checkoutKey).length > 0
+            || result.jobs.some(job => ['queued', 'preparing', 'submitting'].includes(job.state));
           setError(failure?.status === 'rejected' ? String(failure.reason?.message || 'No se pudo enviar la impresión.') : '');
         }
       } catch (failure) { pollNeeded = true; if (active) setError(failure instanceof Error ? failure.message : 'No se pudo consultar la impresión.'); }
