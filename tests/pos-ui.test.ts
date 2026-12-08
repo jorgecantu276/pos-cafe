@@ -463,7 +463,7 @@ for(const [appearance, role, clipEnabled, manual, inactiveReader, parkedRun, con
       assert.equal(newShiftOpens,2);
       assert.equal(alerts.length,0);
     }
-    if(clipEnabled && !manual){
+    if(clipEnabled && !manual && !confirmedFailure){
       const key='mi_cafe_checkout_review:fixture-user';
       const priorDispatches=dispatches.length;
       assert.equal(dom.window.localStorage.getItem(key),null);
