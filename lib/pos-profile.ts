@@ -4,7 +4,7 @@ const profiles = {
     staffDomain: 'carinitomio.local', ticketPrefix: 'CM', themeColor: '#0071e3', manifest: '/manifest.json',
   },
   smoothies: {
-    id: 'smoothies', title: 'Luuma Fresh', shortName: 'Luuma Fresh', brand: 'Luuma Fresh',
+    id: 'smoothies', title: 'POS Smoothies', shortName: 'POS Smoothies', brand: 'Barra de smoothies',
     staffDomain: 'smoothies.local', ticketPrefix: 'Ticket', themeColor: '#812d50', manifest: '/manifest-smoothies.json',
   },
 } as const;
