@@ -18,9 +18,10 @@ public static class CafeDesktopPrinter {
     private static Image receiptLogo;
     private static string receiptLogoData;
     private static string[] qrRows;
-    private static readonly Rectangle LogoCrop = new Rectangle(185, 280, 820, 640);
+    private static Rectangle LogoCrop = new Rectangle(185, 280, 820, 640);
+    private static string logoMime = "image/jpeg";
     private const float LogoWidth = 43f * MmToPt;
-    private const float LogoHeight = LogoWidth * 640f / 820f;
+    private static float LogoHeight { get { return LogoWidth * LogoCrop.Height / LogoCrop.Width; } }
     // Five whole 203-dpi dots per module, including the four-module quiet zone.
     private const float QrModule = 5f * 72f / 203f;
     private static int currentPage;
@@ -32,6 +33,13 @@ public static class CafeDesktopPrinter {
         receiptLogo = Image.FromFile(logoPath);
         receiptLogoData = Convert.ToBase64String(System.IO.File.ReadAllBytes(logoPath));
         qrRows = rows;
+    }
+
+    public static void ConfigureLuumaBranding(string logoPath) {
+        LogoCrop = new Rectangle(350, 570, 900, 470);
+        logoMime = "image/png";
+        receiptLogo = Image.FromFile(logoPath);
+        receiptLogoData = Convert.ToBase64String(System.IO.File.ReadAllBytes(logoPath));
     }
 
     public static void Prepare(string queue, string title, string[][] sections, float points, float widthMm, float heightMm, string[][] styles, string layoutTitle, bool verticalLabel, string[][] referenceLabels) {
@@ -420,7 +428,7 @@ public static class CafeDesktopPrinter {
         foreach (Run run in page) {
             if (run.Style == "label-rule") { svg.Append("<path d=\"M" + Number(run.X.Value) + " " + Number(run.Y) + "h" + Number(run.RuleWidth) + "\" stroke=\"black\" stroke-width=\"0.65\"/>"); continue; }
             if (run.Style == "logo") {
-                svg.Append("<svg x=\"" + Number((logicalWidth - LogoWidth) / 2) + "\" y=\"" + Number(run.Y) + "\" width=\"" + Number(LogoWidth) + "\" height=\"" + Number(LogoHeight) + "\" viewBox=\"185 280 820 640\"><image width=\"1200\" height=\"1200\" href=\"data:image/jpeg;base64," + receiptLogoData + "\"/></svg>"); continue;
+                svg.Append("<svg x=\"" + Number((logicalWidth - LogoWidth) / 2) + "\" y=\"" + Number(run.Y) + "\" width=\"" + Number(LogoWidth) + "\" height=\"" + Number(LogoHeight) + "\" viewBox=\"" + LogoCrop.X + " " + LogoCrop.Y + " " + LogoCrop.Width + " " + LogoCrop.Height + "\"><image width=\"" + receiptLogo.Width + "\" height=\"" + receiptLogo.Height + "\" href=\"data:" + logoMime + ";base64," + receiptLogoData + "\"/></svg>"); continue;
             }
             if (run.Style == "qr") {
                 float start = (logicalWidth - qrRows.Length * QrModule) / 2;

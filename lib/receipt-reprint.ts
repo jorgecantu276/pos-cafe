@@ -2,13 +2,14 @@ import { escapeHtml, writePrintDocument } from './printing';
 import type { SalePrintDocument } from './sale-printing';
 
 export function renderReceiptReprint(document: SalePrintDocument, status: string, source: 'stored' | 'snapshot' | 'legacy'): string {
-  const branded = document.receiptBranding?.version === 1;
+  const branded = [1, 2].includes(document.receiptBranding?.version ?? 0);
   const qrRows = document.receiptBranding?.qrRows ?? [];
   const qr = qrRows.length >= 21 && qrRows.length <= 177 && qrRows.every(row=>row.length===qrRows.length&&/^[01]+$/.test(row))
     ? `<svg role="img" aria-label="QR de Instagram" viewBox="0 0 ${qrRows.length} ${qrRows.length}" style="display:block;width:24mm;height:24mm;margin:1mm auto;shape-rendering:crispEdges"><rect width="100%" height="100%" fill="white"/>${qrRows.flatMap((row,y)=>Array.from(row,(bit,x)=>bit==='1'?`<rect x="${x}" y="${y}" width="1" height="1"/>`:'')).join('')}</svg>` : '';
   const lines = document.sections.flatMap((section,s)=>section.map((line,i)=>{
     const style=document.styles?.[s]?.[i];
     if(!branded)return `<div style="white-space:pre-wrap;font-family:monospace">${escapeHtml(line)}</div>`;
+    if(style==='logo' && document.receiptBranding?.version === 2)return '<svg role="img" aria-label="Luuma Fresh" viewBox="350 570 900 470" style="display:block;width:43mm;height:22.46mm;margin:auto"><image href="/receipt-branding/luuma-logo-v1.png" width="1600" height="1600"/></svg>';
     if(style==='logo')return '<svg role="img" aria-label="Cariñito Mío Taller Repostero" viewBox="185 280 820 640" style="display:block;width:43mm;height:33.5mm;margin:auto"><image href="/receipt-branding/carinito-logo-v1.jpg" width="1200" height="1200"/></svg>';
     if(style==='qr')return qr;
     if(style==='separator')return '<hr style="border:0;border-top:1px solid black;margin:2mm 0"/>';

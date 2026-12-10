@@ -58,7 +58,7 @@ export function customerSaleDocument(order: SavedOrder, options: ReceiptOptions 
     add('', 'separator');
     add('Teléfono: +52 868 305 4668', 'phone');
   } else {
-    add(profile.title.toUpperCase(), 'brand');
+    add('LUUMA FRESH', 'logo');
   }
   add('', 'separator');
   add('TICKET DE VENTA', 'receipt-heading');
@@ -111,7 +111,7 @@ export function customerSaleDocument(order: SavedOrder, options: ReceiptOptions 
     add('Para el postre y una sonrisa,', 'quote'); add('siempre hay espacio.', 'quote');
     add('@_carinitomio', 'social');
   }
-  return { title: `${profile.ticketPrefix} #${ticket} CLIENTE`, sections: [receipt], styles: [receiptStyles], ...(profile.id === 'cafe' ? { receiptBranding } : {}), issuerComplete, testOnly: options.testOnly === true };
+  return { title: `${profile.ticketPrefix} #${ticket} CLIENTE`, sections: [receipt], styles: [receiptStyles], ...(profile.id === 'cafe' ? { receiptBranding } : profile.id === 'smoothies' ? { receiptBranding: { version: 2, qrUrl: '', qrRows: [] } } : {}), issuerComplete, testOnly: options.testOnly === true };
 }
 
 export function saleDocuments(order: SavedOrder, options: ReceiptOptions = {}): SalePrintDocuments {
@@ -192,7 +192,7 @@ export function phoneOrderDocuments(order:PhonePreparation):SalePrintDocuments {
     throw new Error('El pedido por teléfono no tiene una comanda completa.');
   const lines:string[]=[],styles:PrintLineStyle[]=[];
   const add=(line:string,style:PrintLineStyle='mono')=>{lines.push(line);styles.push(style);};
-  add(posProfile.id === 'cafe' ? 'CARIÑITO MÍO' : posProfile.title.toUpperCase(), posProfile.id === 'cafe' ? 'logo' : 'brand');add('','separator');add('PEDIDO POR TELÉFONO','receipt-heading');
+  add(posProfile.id === 'cafe' ? 'CARIÑITO MÍO' : posProfile.title.toUpperCase(), 'logo');add('','separator');add('PEDIDO POR TELÉFONO','receipt-heading');
   add('PENDIENTE DE PAGO','receipt-heading');add('PAGA AL RECOGER','heading');
   add(`Pedido: ${ticket}`);add(new Date(snapshot.created_at).toLocaleString('es-MX',{timeZone:'America/Matamoros'}),'meta');
   add(`Cliente: ${text(order.contact_name)}`);add(`Teléfono: ${text(order.contact_phone)}`);add(text(snapshot.order_type),'heading');add('','separator');
@@ -204,7 +204,7 @@ export function phoneOrderDocuments(order:PhonePreparation):SalePrintDocuments {
   if(snapshot.order_note)add(`Nota: ${text(snapshot.order_note)}`);
   add('','separator');add(`POR COBRAR: ${money(snapshot.total)}`,'receipt-total');
   add('Este documento no acredita el pago.','meta');
-  return {customer:{kind:'phone',title:`${posProfile.ticketPrefix} ${ticket} POR COBRAR`,sections:[lines],styles:[styles],...(posProfile.id === 'cafe' ? { receiptBranding } : {})},
+  return {customer:{kind:'phone',title:`${posProfile.ticketPrefix} ${ticket} POR COBRAR`,sections:[lines],styles:[styles],...(posProfile.id === 'cafe' ? { receiptBranding } : { receiptBranding: { version: 2, qrUrl: '', qrRows: [] } })},
     ...preparationDocuments({...snapshot,customer_name:order.contact_name,pager_number:null},ticket,true)};
 }
 
