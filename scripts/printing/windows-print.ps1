@@ -15,9 +15,13 @@ try {
     Add-Type -Path (Join-Path $PSScriptRoot 'DesktopPrinter.cs') -ReferencedAssemblies System.Drawing
     $printInput = [Console]::ReadLine() | ConvertFrom-Json
     if ($printInput.receiptBranding) {
-        if ($printInput.receiptBranding.version -ne 1) { throw 'Unsupported receipt branding version' }
-        $logoPath = Join-Path $PSScriptRoot '..\..\public\receipt-branding\carinito-logo-v1.jpg'
-        [CafeDesktopPrinter]::ConfigureBranding($logoPath, [string[]]$printInput.receiptBranding.qrRows)
+        if ($printInput.receiptBranding.version -eq 1) {
+            $logoPath = Join-Path $PSScriptRoot '..\..\public\receipt-branding\carinito-logo-v1.jpg'
+            [CafeDesktopPrinter]::ConfigureBranding($logoPath, [string[]]$printInput.receiptBranding.qrRows)
+        } elseif ($printInput.receiptBranding.version -eq 2) {
+            $logoPath = Join-Path $PSScriptRoot '..\..\public\receipt-branding\luuma-logo-v1.png'
+            [CafeDesktopPrinter]::ConfigureLuumaBranding($logoPath)
+        } else { throw 'Unsupported receipt branding version' }
     }
     [string[][]]$sections = @($printInput.sections | ForEach-Object { ,([string[]]$_) })
     [string[][]]$styles = $null

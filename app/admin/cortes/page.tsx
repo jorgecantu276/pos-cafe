@@ -157,14 +157,12 @@ export default function CortesPage() {
           {pastShifts.length > 0 ? (
             <div className="divide-y divide-slate-50">
               {pastShifts.map((shift) => (
-                <div key={shift.id} className="p-6 flex flex-col md:flex-row justify-between items-center gap-6 hover:bg-[#f5f5f7]/60 transition-colors group">
+                <div key={shift.id} className="p-6 flex flex-col lg:flex-row justify-between items-start lg:items-center gap-6 hover:bg-[#f5f5f7]/60 transition-colors group">
                   
-                  <div className="flex items-center gap-5 w-full md:w-auto">
-                    <div className="w-12 h-12 bg-slate-50 rounded-2xl flex items-center justify-center text-slate-400 border border-slate-100 group-hover:bg-white group-hover:shadow-md transition-all">
-                      <button type="button" aria-label={`Reimprimir corte de ${shift.user_name}`} onClick={()=>void reprint(shift.id)}><FileText size={20} strokeWidth={1.5} /> Reimprimir Z</button>
-                    </div>
+                  <div className="flex flex-wrap items-center gap-4 w-full lg:w-auto min-w-0">
+                    <button type="button" className="inline-flex min-h-12 shrink-0 items-center gap-2 rounded-2xl border border-slate-200 bg-slate-50 px-4 text-sm font-semibold text-slate-700 hover:bg-white" aria-label={`Reimprimir corte de ${shift.user_name || "Cajero"}`} onClick={()=>void reprint(shift.id)}><FileText size={20} strokeWidth={1.5} /> Reimprimir Z</button>
                     <div>
-                      <div className="flex items-center gap-2 mb-1">
+                      <div className="flex flex-wrap items-center gap-2 mb-1">
                         <span className="text-[11px] font-black text-slate-800 uppercase tracking-widest">
                           {reportDate(shift.created_at, { day: '2-digit', month: 'short', year: 'numeric' })}
                         </span>
@@ -179,7 +177,7 @@ export default function CortesPage() {
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-8 w-full md:w-auto justify-between md:justify-end">
+                  <div className="flex flex-wrap items-center gap-4 sm:gap-8 w-full lg:w-auto justify-between lg:justify-end">
                     <div className="text-right">
                       <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-0.5">Ventas del Turno</p>
                       <p className="text-xl font-black text-[#1d1d1f] tracking-tighter">${Number(shift.total_sales).toFixed(2)}</p>

@@ -74,7 +74,7 @@ try {
   assert.ok(existsSync(path.join(standalone, 'server.js')), 'Falta el servidor portable de Next.');
   cpSync(standalone, runtimePath, { recursive: true, dereference: true, filter: file => !path.basename(file).startsWith('.env') });
   copy(stage, runtimePath, ['public', '.next/static']);
-  rmSync(path.join(runtimePath, 'public/receipt-branding'), { recursive: true, force: true });
+  // Keep receipt branding assets available for printing and saved reprints.
   copy(source, runtimePath, ['supabase/migrations', 'supabase/smoothies', 'supabase/schema.snapshot.json',
     'scripts/printing/windows-print.ps1', 'scripts/printing/DesktopPrinter.cs', 'scripts/staging/safety.mjs',
     'scripts/backups/restore-business.mjs', 'scripts/customer/lan.mjs', 'lib/business-backup-format.mjs', 'lib/smoothies-backup-assets.mjs', 'lib/business-backup-export.mjs',
