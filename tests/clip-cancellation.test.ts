@@ -20,7 +20,7 @@ function cancellation(change: Record<string, unknown> = {}, attached = true, res
     if (name === 'pos_clip_get') return { data: structuredClone(payment), error: null };
     assert.equal(args.p_provider, provider);
     if (name === 'pos_clip_attach') { payment.provider_id = provider; payment.state = 'pending'; }
-    else if (name === 'pos_clip_settle') {
+    else if (name === 'pos_clip_settle_checked') {
       settlements.push(args);
       assert.equal(args.p_outcome, 'failed');
       payment.state = 'failed';
@@ -49,7 +49,7 @@ test('authenticated canceled/rejected requests may omit totals only with complet
         assert.equal(result.state, status === 'CANCELED' ? 'canceled' : 'failed');
         assert.equal(h.settlements.length, 1);
         assert.deepEqual(h.settlements[0].p_evidence, { reference: `pos-${h.request}`, amount_cents: 5000,
-          paid_cents: 0, tip_cents: 0, currency: 'MXN', device: config.serial, status, transaction: '' });
+          paid_cents: 0, tip_cents: 0, currency: 'MXN', device: config.serial, status, transaction: '',webhook_revision:0 });
         await h.gateway.start(h.request, h.actor);
         assert.equal(h.settlements.length, 1);
         assert.equal(h.posts, 0);
@@ -97,7 +97,7 @@ test('the exact non-split chip rejection closes the original attempt without ano
   assert.equal(result.failureReason,'chip_unreadable');
   assert.deepEqual(h.settlements[0].p_evidence,{
     reference:`pos-${h.request}`,amount_cents:5000,paid_cents:0,tip_cents:0,currency:'MXN',device:config.serial,
-    status:'REJECTED',transaction:'',provider_rejection_code:'CD-CHIP-CANNOT-READ',confirmation_source:'pinpad_single_intent_chip_read_rejection',
+    status:'REJECTED',transaction:'',webhook_revision:0,provider_rejection_code:'CD-CHIP-CANNOT-READ',confirmation_source:'pinpad_single_intent_chip_read_rejection',
   });
   assert.deepEqual(await h.gateway.start(h.request,h.actor),result);
   assert.equal(h.settlements.length,1);
@@ -150,6 +150,10 @@ test('canceled identity, money and detail contradictions keep the original pendi
     { detail: { pages: { total_results: 1 }, results: [{ paid_amount: 0 }] } },
     { detail: { pages: { total_results: 1 }, results: [{ status: 'unknown', paid_amount: 0 }] } },
     { detail: { pages: { total_results: 1 }, results: [{ status: 'rejected', paid_amount: 0, tip_amount: 1 }] } },
+    { detail: { pages: { total: 1, total_results: 1 }, results: [{ status: 'rejected', paid_amount: 0, captured_amount: 50 }] } },
+    { detail: { pages: { total: 1, total_results: 1 }, results: [{ status: 'rejected', paid_amount: 0, amount_captured: 50 }] } },
+    { detail: { pages: { total: 1, total_results: 1 }, results: [{ status: 'rejected', paid_amount: 0, amount_paid: 50 }] } },
+    { transaction_id: randomUUID() }, { receipt_no: 'receipt' }, { is_retry_enabled: true }, { is_split_payment_enabled: true },
     { detail: { pages: { total_results: 1 }, results: [{ status: 'rejected', paid_amount: 0, amount_refunded: 50 }] } },
   ];
   for (const change of cases) await t.test(JSON.stringify(change), async () => {

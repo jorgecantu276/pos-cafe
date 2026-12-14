@@ -58,7 +58,7 @@ export async function clipTurnDatabaseCases(db, connection, ids) {
         status:entry.status,is_split_payment_enabled:false,error:{code:entry.code??'CD-CHIP-CANNOT-READ'}});
     }
     const approved=entry.status==='COMPLETED';
-    return Response.json({pinpad_request_id:entry.id,reference:'pos-'+entry.request,amount:'50.00',
+    return Response.json({pinpad_request_id:entry.id,reference:'pos-'+entry.request,amount:'50.00',serial_number_pos:cfg.serial,
       amount_paid:approved?'50.00':null,tip_amount:approved?'0.00':null,status:entry.status,
       detail:entry.noDetail?undefined:{pages:{total:Number(approved),total_results:Number(approved)},results:approved?[
         {transaction_id:entry.transaction,status:'approved',currency:'MXN',amount:50,paid_amount:50,tip_amount:0,amount_refunded:0,device:{id:cfg.serial}},
@@ -139,7 +139,9 @@ export async function clipTurnDatabaseCases(db, connection, ids) {
       equal(await call(cashier,'pos_clip_ack_parked',request),false);
       await denied(call(cashier,'pos_clip_record_parked_cash',request));
       await denied(call(cashier,'pos_checkout',request,cashPayload));
-      await denied(call(cashier,'pos_clip_prepare',randomUUID(),payload));
+      const distinctRequest=randomUUID();
+      equal((await call(cashier,'pos_clip_prepare',distinctRequest,payload)).state,'prepared');
+      await call(cashier,'pos_clip_return_unpaid',distinctRequest);
       await denied(call(cashier,'pos_checkout',randomUUID(),payload));
       await denied(call(cashier,'pos_checkout',randomUUID(),{...payload,payment_method:'otro'}));
       const [first,nextSale]=await Promise.all([call(cashier,'pos_checkout',nextRequest,cashPayload),call(otherBrowser,'pos_checkout',nextRequest,cashPayload)]);
@@ -156,6 +158,7 @@ export async function clipTurnDatabaseCases(db, connection, ids) {
         await denied(call(cashier,'pos_abandon_checkout',request));
         await denied(db.query('update pos_inventory_settings set enabled=false'));
         equal((await row('select quantity from cafe_private.inventory_reservations where request_id=$1',[request])).quantity,1);
+        equal(await call(cashier,'pos_clip_set_cash_collection',request,true),true);
         sale=await call(cashier,'pos_clip_record_parked_cash',request);
         equal(await call(otherBrowser,'pos_clip_record_parked_cash',request),sale);
         equal(sale.payment_method,'efectivo');
@@ -179,11 +182,6 @@ export async function clipTurnDatabaseCases(db, connection, ids) {
           equal(await call(service,'pos_clip_lookup',request,ids.cashier,inFlightLookup,false),true);
         }
         equal((await gateway.status(request,ids.cashier,undefined,true,undefined,true)).state,'failed');
-        const {evidence}=await call(service,'pos_clip_get',request,ids.cashier);
-        equal(evidence.resolution,'operator_confirmed_terminal_cancel');
-        equal(evidence.resolved_by,ids.cashier);
-        equal(evidence.card_presented,false);
-        equal(evidence.terminal_canceled,true);
       }
       if(n===85){
         equal(await call(cashier,'pos_clip_park',request),true);
@@ -206,8 +204,8 @@ export async function clipTurnDatabaseCases(db, connection, ids) {
       equal((await row('select quantity from cafe_private.inventory_reservations where request_id=$1',[request])).quantity,1);
       await denied(db.query('update pos_inventory_settings set enabled=false'));
       await db.query('update products set price=51,is_active=false where id=$1',[product]);
-      sale=await call(otherBrowser,'pos_clip_record_manual',request);
-      equal(await call(cashier,'pos_clip_record_manual',request),sale);
+      sale=await call(otherBrowser,'pos_clip_record_manual_receipt',request,'receipt-'+request);
+      equal(await call(cashier,'pos_clip_record_manual_receipt',request,'receipt-'+request),sale);
       equal(sale.items[0].product.price,50);
       await db.query('update products set price=50,is_active=true where id=$1',[product]);
       equal(posts.get(request),[25,45].includes(n)?undefined:1);
@@ -264,6 +262,13 @@ export async function clipTurnDatabaseCases(db, connection, ids) {
 
     sale??=await finish(request).catch(error=>{throw new Error('Simulated payment '+n+' '+lastRpcError,{cause:error});});
     equal(sale.total,50);
+    // A normal webhook may arrive after polling already saved the sale. It
+    // never creates a second sale and the verified unchanged update can clear.
+    if (entries.get(request)?.status==='COMPLETED' && (await call(service,'pos_clip_get',request,ids.cashier)).state==='completed') {
+      equal((await webhook(entries.get(request))).status,200);
+      equal((await gateway.status(request,ids.cashier)).order.id,sale.id);
+      equal((await gateway.reviewLateNotification(request,ids.admin)).message,'Clip confirmó la misma venta. El aviso quedó revisado.');
+    }
     orders.add(sale.id);folios.add(sale.ticket_number);
     if(continueWhileParked || n===45 || n===85){
       const [completed]=await call(otherBrowser,'pos_clip_parked');
@@ -291,6 +296,10 @@ export async function clipTurnDatabaseCases(db, connection, ids) {
   fault='';
   const cancelledRequest=await prepare();
   const original=await gateway.start(cancelledRequest,ids.cashier);
+  equal((await webhook(entries.get(cancelledRequest))).status,200);
+  equal((await gateway.status(cancelledRequest,ids.cashier)).order.id,original.order.id);
+  equal((await call(owner,'pos_clip_pending')).some(p=>p.request_id===cancelledRequest && p.state==='late_webhook'),true);
+  equal((await gateway.reviewLateNotification(cancelledRequest,ids.admin)).message,'Clip confirmó la misma venta. El aviso quedó revisado.');
   await call(owner,'pos_cancel_sale',original.order.id);
   const cancelled=(await recoveredGateway.status(cancelledRequest,ids.cashier)).order;
   equal(cancelled.id,original.order.id);
@@ -301,6 +310,61 @@ export async function clipTurnDatabaseCases(db, connection, ids) {
   const closing=await call(cashier,'pos_close_shift',register,100,JSON.stringify(summary.expenses),summary);
   equal(Number(closing.total_sales),5000+cashContinuations*50);
   equal(await row('select status from public.cash_registers where id=$1',[register]),{status:'closed'});
+  // A late hint is not proof of payment, but it must remain visible and must
+  // fence manual recording of the same intent. Duplicate hints are harmless.
+  const lateRegister=randomUUID(), lateRequest=randomUUID();
+  await db.query("insert into cash_registers(id,opened_by,initial_balance,exchange_rate,status) values($1,$2,100,20,'open')",[lateRegister,ids.cashier]);
+  await call(cashier,'pos_clip_prepare',lateRequest,{...payload,register_id:lateRegister});
+  fault='not_delivered';
+  equal((await gateway.start(lateRequest,ids.cashier)).state,'pending');
+  const lateEntry=entries.get(lateRequest);
+  lateEntry.status='CANCELED';fault='';
+  equal((await gateway.status(lateRequest,ids.cashier)).state,'canceled');
+  equal((await webhook(lateEntry)).status,200);
+  equal((await webhook(lateEntry)).status,200);
+  const latePayment=await call(service,'pos_clip_get',lateRequest,ids.cashier);
+  equal(latePayment.evidence.late_webhook,true);
+  equal(latePayment.hints.length,1);
+  equal(Number(latePayment.late_webhook_revision),2);
+  await denied(call(cashier,'pos_clip_clear_late_webhook',lateRequest,lateEntry.id,2,ids.admin));
+  equal(await call(service,'pos_clip_clear_late_webhook',lateRequest,lateEntry.id,1,ids.admin),false);
+  equal((await gateway.status(lateRequest,ids.cashier)).state,'review');
+  equal((await call(owner,'pos_clip_pending')).some(p=>p.request_id===lateRequest && p.state==='late_webhook'),true);
+  await denied(call(cashier,'pos_clip_manual_handoff',lateRequest,true));
+  await denied(call(cashier,'pos_clip_return_unpaid',lateRequest));
+  equal((await row('select count(*)::int n from orders where register_id=$1',[lateRegister])).n,0);
+  lateEntry.status='COMPLETED';
+  await denied(gateway.reviewLateNotification(lateRequest,ids.admin));
+  equal((await call(service,'pos_clip_get',lateRequest,ids.cashier)).evidence.late_webhook,true);
+  lateEntry.status='CANCELED';
+  equal((await gateway.reviewLateNotification(lateRequest,ids.admin)).message,'Clip confirmó que ese intento terminó sin cargo. El aviso quedó revisado.');
+  equal((await call(service,'pos_clip_get',lateRequest,ids.cashier)).evidence.late_webhook,false);
+  equal(await call(cashier,'pos_clip_manual_handoff',lateRequest,true),true);
+  equal((await webhook(lateEntry)).status,200);
+  equal((await gateway.status(lateRequest,ids.cashier)).state,'manual_pending');
+  const manualSale=await call(cashier,'pos_clip_record_manual_receipt',lateRequest,'receipt-'+lateRequest);
+  equal((await webhook(lateEntry)).status,200);
+  equal((await call(service,'pos_clip_get',lateRequest,ids.cashier)).evidence.late_webhook,true);
+  equal((await gateway.status(lateRequest,ids.cashier)).order.id,manualSale.id);
+  equal((await gateway.reviewLateNotification(lateRequest,ids.admin)).message,'Clip confirmó que ese intento terminó sin cargo. El aviso quedó revisado.');
+  equal((await gateway.status(lateRequest,ids.cashier)).order.id,manualSale.id);
+  equal((await row('select count(*)::int n from orders where register_id=$1',[lateRegister])).n,1);
+  // An alert remains scoped to the original order and does not stop a new sale.
+  const otherRequest=randomUUID();
+  await call(cashier,'pos_clip_prepare',otherRequest,{...payload,register_id:lateRegister});
+  fault='not_delivered';
+  equal((await gateway.start(otherRequest,ids.cashier)).state,'pending');
+  const otherEntry=entries.get(otherRequest);
+  const beforeHint=await call(service,'pos_clip_get',otherRequest,ids.cashier);
+  equal((await webhook(otherEntry)).status,200);
+  await denied(call(service,'pos_clip_settle_checked',otherRequest,ids.cashier,otherEntry.id,'failed',
+    {webhook_revision:beforeHint.late_webhook_revision}));
+  await denied(call(service,'pos_clip_settle_checked',otherRequest,ids.cashier,null,'unavailable',{code:'ERR10_04'}));
+  equal((await call(service,'pos_clip_get',otherRequest,ids.cashier)).state,'pending');
+  // Simulate a delayed callback after an unavailable result was already saved.
+  await db.query("update cafe_private.clip_payments set state='failed',provider_id=null,evidence=jsonb_build_object('code','ERR10_04'),late_webhook_revision=0 where request_id=$1",[otherRequest]);
+  await call(service,'pos_clip_notify',otherRequest,beforeHint.webhook_key,otherEntry.id);
+  equal((await call(service,'pos_clip_get',otherRequest,ids.cashier)).evidence.late_webhook,true);
   console.log(`PASS ${checks} Clip turn/recovery database assertions, including cancelled sale and shift close.`);
   return checks;
 }

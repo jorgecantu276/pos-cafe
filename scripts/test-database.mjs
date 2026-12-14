@@ -21,6 +21,15 @@ import { inventoryDatabaseCases } from './inventory/database-cases.mjs';
 import { inventoryIntegrationCases } from './inventory/integration-cases.mjs';
 import { clipDatabaseCases, clipManualFallbackCases } from './clip/database-cases.mjs';
 import { clipTurnDatabaseCases } from './clip/turn-database-cases.mjs';
+import { clipShiftAdjustmentCases } from './clip/shift-adjustment-cases.mjs';
+import { clipShiftContinuityCases } from './clip/shift-continuity-cases.mjs';
+import { clipLateSaleCases } from './clip/late-sale-cases.mjs';
+import { clipSameTerminalManualCases } from './clip/same-terminal-manual-cases.mjs';
+import { managerContinuityCases } from './clip/manager-continuity-cases.mjs';
+import { staleWorkerFlow } from './clip/stale-worker-flow.mjs';
+import { clipReconcileQueueCases } from './clip/reconcile-queue-cases.mjs';
+import { clipReconcileConcurrencyCases } from './clip/reconcile-concurrency-cases.mjs';
+import { clipUnpaidTransferCases } from './clip/unpaid-transfer-cases.mjs';
 import { requiredPagerDatabaseCases } from './pagers/database-cases.mjs';
 import { phoneOrderDatabaseCases } from './phone-orders/database-cases.mjs';
 import { deliveryReadinessDatabaseCases } from './delivery-readiness/database-cases.mjs';
@@ -35,12 +44,14 @@ const root=resolve(import.meta.dirname,'..');
 // runner's elevated D:\a checkout can have different inherited ACLs.
 const dir=resolve(await mkdtemp(resolve(tmpdir(),'pos-cafe-pg17-')),'data');
 const password=randomUUID();
-const server=createTestPostgres({databaseDir:dir,user:'postgres',password,port:55439,persistent:true,
+const port=Number(process.env.POS_TEST_DB_PORT ?? 55439);
+if (!Number.isInteger(port) || port<1024 || port>65535) throw Error('Invalid isolated database port');
+const server=createTestPostgres({databaseDir:dir,user:'postgres',password,port,persistent:true,
   postgresFlags:['-h','127.0.0.1'],onLog:()=>{},onError:()=>{}});
 const clients=[];
 let assertions=0;
 async function connection(role='postgres',uid='') {
-  const c=new Client({host:'127.0.0.1',port:55439,user:'postgres',password,database:'postgres'});
+  const c=new Client({host:'127.0.0.1',port,user:'postgres',password,database:'postgres'});
   await c.connect(); clients.push(c);
   await c.query(`set role ${role}`);
   await c.query("select set_config('request.jwt.claim.sub',$1,false)",[uid]);
@@ -288,7 +299,29 @@ try {
   await db.query(await readFile(resolve(root,'supabase/migrations/202612060031_clip_parked_orders.sql'),'utf8'));
   await db.query(await readFile(resolve(root,'supabase/migrations/202612080032_clip_park_before_dispatch.sql'),'utf8'));
   await db.query(await readFile(resolve(root,'supabase/migrations/202612080033_clip_terminal_cancellation.sql'),'utf8'));
+  await db.query(await readFile(resolve(root,'supabase/migrations/202612080034_clip_late_notifications.sql'),'utf8'));
+  for (const signature of ['public.pos_clip_settle(uuid,uuid,text,text,jsonb)','public.pos_clip_confirm_terminal_cancel(uuid,uuid,text,uuid)']) {
+    assert.equal((await db.query("select has_function_privilege('service_role',$1,'execute') allowed",[signature])).rows[0].allowed,true);
+    assertions++;
+  }
+  await db.query(await readFile(resolve(root,'supabase/migrations/202612080035_clip_shift_adjustments.sql'),'utf8'));
+  assertions+=await clipShiftAdjustmentCases(db);
+  await db.query(await readFile(resolve(root,'supabase/migrations/202612080036_clip_shift_continuity.sql'),'utf8'));
+  assertions+=await clipShiftContinuityCases(db);
+  await db.query(await readFile(resolve(root,'supabase/migrations/202612080037_clip_late_sale.sql'),'utf8'));
+  assertions+=await clipLateSaleCases(db,ids);
+  await db.query(await readFile(resolve(root,'supabase/migrations/202612080038_clip_same_terminal_manual.sql'),'utf8'));
+  assertions+=await clipSameTerminalManualCases(db);
+  await db.query(await readFile(resolve(root,'supabase/migrations/202612080039_clip_reconcile_queue.sql'),'utf8'));
+  await db.query(await readFile(resolve(root,'supabase/migrations/202612080040_clip_unpaid_transfer.sql'),'utf8'));
+  await db.query(await readFile(resolve(root,'supabase/migrations/202612080041_clip_duplicate_resolution.sql'),'utf8'));
+  await db.query(await readFile(resolve(root,'supabase/migrations/202612080042_clip_manager_continuity.sql'),'utf8'));
+  assertions+=await clipReconcileQueueCases(db,ids);
+  assertions+=await staleWorkerFlow(db,ids);
+  assertions+=await managerContinuityCases(db,ids);
+  assertions+=await clipUnpaidTransferCases(db,ids);
   assertions+=await clipTurnDatabaseCases(db,connection,ids);
+  assertions+=await clipReconcileConcurrencyCases(db,connection,ids);
   console.log(`PASS ${assertions} database assertions: permissions, projected login, admin/staff controls, rollback, server pricing, duplicate/replayed requests, concurrent independent sales; legacy stock unchanged, loyalty, shift close/recovery, cancellation.`);
 } finally {
   await Promise.allSettled(clients.map(c=>c.end()));

@@ -1,0 +1,215 @@
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+
+export async function clipUnpaidTransferCases(db,ids) {
+  const first=randomUUID(), second=randomUUID(), third=randomUUID(), original=randomUUID(), product=randomUUID();
+  const provider='pinpad-'+randomUUID();
+  const rpc=async(name,...args)=>(await db.query('select public.'+name+'('+args.map((_,i)=>'$'+(i+1)).join(',')+') as value',args)).rows[0].value;
+  let checks=0;
+  const equal=(actual,expected)=>{assert.deepEqual(actual,expected);checks++;};
+  const role=async(name,actor=ids.cashier)=>{
+    await db.query('reset role');
+    await db.query("select set_config('request.jwt.claim.sub',$1,true)",[actor]);
+    await db.query('set local role '+name);
+  };
+  const deny=async(fn)=>{
+    await db.query('savepoint expected_error');
+    await assert.rejects(fn);checks++;
+    await db.query('rollback to savepoint expected_error');
+    await db.query('release savepoint expected_error');
+  };
+  const open=async(id,actor)=>db.query("insert into public.cash_registers(id,opened_by,initial_balance,exchange_rate,status) values($1,$2,100,20,'open')",[id,actor]);
+  const close=async(id)=>rpc('pos_close_shift',id,100,'[]',await rpc('pos_shift_summary',id));
+  await db.query('begin');
+  try {
+    await db.query("insert into public.products(id,name,price,category,is_active,customizable,wizard_steps) values($1,'Transferencia Clip',50,'Bebidas',true,false,'{}')",[product]);
+    await db.query("update public.pos_inventory_settings set enabled=true where singleton");
+    await db.query("update public.pos_inventory_items set mode='counted',quantity=5 where product_id=$1",[product]);
+    await open(first,ids.cashier);
+    const payload={register_id:first,items:[{product_id:product,quantity:1,extra_ids:[],note:''}],expected_total:50,
+      payment_method:'tarjeta',tender_mxn:0,tender_usd:0,customer_id:null,order_type:'En Local',order_note:'',pager_number:1};
+    await role('authenticated');
+    await rpc('pos_clip_prepare',original,payload);
+    await role('service_role');
+    equal((await rpc('pos_clip_claim',original,ids.cashier,'TESTSERIAL')).claimed,true);
+    await rpc('pos_clip_attach',original,ids.cashier,provider);
+    await role('authenticated');
+    equal(await rpc('pos_clip_park',original),true);
+    const firstCut=await close(first);
+    equal(Number(firstCut.total_sales),0);
+    await role('service_role');
+    await rpc('pos_clip_settle_checked',original,ids.cashier,provider,'failed',{
+      reference:'pos-'+original,device:'TESTSERIAL',amount_cents:5000,paid_cents:0,tip_cents:0,
+      currency:'MXN',status:'REJECTED',webhook_revision:0,
+    });
+    await db.query('reset role');
+    await open(second,ids.admin);
+    await role('authenticated',ids.admin);
+    equal((await rpc('pos_clip_parked')).some(row=>row.requestId===original&&row.canAdopt),true);
+    const moved=(await rpc('pos_clip_adopt_unpaid',original)).requestId;
+    equal((await rpc('pos_clip_adopt_unpaid',original)).requestId,moved);
+    equal(Number((await close(second)).total_sales),0);
+    await db.query('reset role');
+    await open(third,ids.cashier);
+    await role('authenticated');
+    const movedAgain=(await rpc('pos_clip_adopt_unpaid',moved)).requestId;
+    await db.query('reset role');
+    equal((await db.query('select request_id from cafe_private.inventory_reservations where product_id=$1',[product])).rows[0].request_id,movedAgain);
+    await db.query("update cafe_private.clip_payments set evidence=evidence||'{\"late_webhook\":true}'::jsonb where request_id=$1",[original]);
+    await role('authenticated');
+    await deny(()=>rpc('pos_clip_record_parked_cash',movedAgain));
+    await db.query('reset role');
+    equal((await db.query('select count(*)::int n from public.orders where request_id=$1',[movedAgain])).rows[0].n,0);
+    await db.query("update cafe_private.clip_payments set evidence=evidence||'{\"late_webhook\":false}'::jsonb where request_id=$1",[original]);
+    await role('authenticated');
+    equal(await rpc('pos_clip_manual_handoff',movedAgain,true),true);
+    await db.query('reset role');
+    await db.query("update cafe_private.clip_payments set evidence=evidence||jsonb_build_object('late_webhook',true) where request_id=$1",[original]);
+    await role('authenticated');
+    const sale=await rpc('pos_clip_record_manual_receipt',movedAgain,'transfer-'+movedAgain);
+    equal(sale.total,50);
+    equal((await rpc('pos_clip_record_manual_receipt',movedAgain,'transfer-'+movedAgain)).id,sale.id);
+    await db.query('reset role');
+    equal((await db.query('select quantity from public.pos_inventory_items where product_id=$1',[product])).rows[0].quantity,4);
+    equal((await db.query('select status from cafe_private.clip_shift_adjustments where request_id=$1',[original])).rows[0].status,'no_charge');
+    await db.query("update cafe_private.clip_payments set evidence=evidence||'{\"late_webhook\":true}'::jsonb where request_id=$1",[original]);
+    await role('service_role');
+    equal(await rpc('pos_clip_recover_failed_approval',original,provider,0,
+      {reference:'pos-'+original,device:'TESTSERIAL',amount_cents:5000,paid_cents:5000,tip_cents:0,
+        currency:'MXN',status:'COMPLETED',transaction:randomUUID()},null),'duplicate_review');
+    await db.query('reset role');
+    equal((await db.query("select evidence->>'potential_duplicate' as flag from cafe_private.clip_payments where request_id=$1",[original])).rows[0].flag,'true');
+    equal((await db.query('select count(*)::int n from public.orders where request_id=any($1)',[[original,moved,movedAgain]])).rows[0].n,1);
+    // Only the manager may record the external review. The payment fence stays
+    // active, and a newer provider notification reopens the case.
+    const tx=(await db.query("select evidence->>'provider_approval_transaction' as tx from cafe_private.clip_payments where request_id=$1",[original])).rows[0].tx;
+    await role('authenticated');
+    await deny(()=>rpc('pos_clip_resolve_duplicate',original,'no_duplicate','checked in Clip',0,tx));
+    await role('authenticated',ids.admin);
+    equal((await rpc('pos_clip_pending')).some(row=>row.request_id===original),true);
+    await deny(()=>rpc('pos_clip_resolve_duplicate',original,'refund_confirmed','x',0,tx));
+    equal(await rpc('pos_clip_resolve_duplicate',original,'refund_confirmed','refund case 123',0,tx),true);
+    equal((await rpc('pos_clip_pending')).some(row=>row.request_id===original),false);
+    await db.query('reset role');
+    const recorded=(await db.query('select evidence from cafe_private.clip_payments where request_id=$1',[original])).rows[0].evidence;
+    equal(recorded.potential_duplicate,true);
+    equal(recorded.duplicate_reviews[0].actor,ids.admin);
+    equal(recorded.duplicate_reviews[0].outcome,'refund_confirmed');
+    await db.query('update cafe_private.clip_payments set late_webhook_revision=late_webhook_revision+1 where request_id=$1',[original]);
+    await role('authenticated',ids.admin);
+    equal((await rpc('pos_clip_pending')).some(row=>row.request_id===original),true);
+    equal(await rpc('pos_clip_resolve_duplicate',original,'no_duplicate','old review',0,tx),false);
+    equal(await rpc('pos_clip_resolve_duplicate',original,'no_duplicate','new unchecked update',1,tx),false);
+    equal((await rpc('pos_clip_pending')).find(row=>row.request_id===original).state,'late_webhook');
+
+    // A verified old approval after adoption posts the original sale exactly
+    // once, consumes the moved hold, and retires the unpaid successor.
+    await role('authenticated');
+    await close(third);
+    const fourth=randomUUID(), fifth=randomUUID(), late=randomUUID(), lateProvider='pinpad-'+randomUUID();
+    await db.query('reset role');await open(fourth,ids.cashier);await role('authenticated');
+    await rpc('pos_clip_prepare',late,{...payload,register_id:fourth,pager_number:2});
+    await role('service_role');await rpc('pos_clip_claim',late,ids.cashier,'TESTSERIAL');
+    await rpc('pos_clip_attach',late,ids.cashier,lateProvider);
+    await role('authenticated');await rpc('pos_clip_park',late);await close(fourth);
+    await role('service_role');await rpc('pos_clip_settle_checked',late,ids.cashier,lateProvider,'failed',{
+      reference:'pos-'+late,device:'TESTSERIAL',amount_cents:5000,paid_cents:0,tip_cents:0,currency:'MXN',status:'REJECTED',webhook_revision:0});
+    await db.query('reset role');
+    await db.query("update cafe_private.clip_payments set evidence=evidence||jsonb_build_object('confirmation_source','operator_confirmed_before_card','status','CANCELED','late_webhook',true) where request_id=$1",[late]);
+    await role('service_role');
+    equal(await rpc('pos_clip_clear_late_webhook',late,lateProvider,0,null),true);
+    await db.query('reset role');await open(fifth,ids.admin);await role('authenticated',ids.admin);
+    const unpaid=(await rpc('pos_clip_adopt_unpaid',late)).requestId;
+    await db.query('reset role');await db.query("update cafe_private.clip_payments set evidence=evidence||'{\"late_webhook\":true}'::jsonb where request_id=$1",[late]);
+    await role('authenticated',ids.admin);await deny(()=>rpc('pos_clip_record_parked_cash',unpaid));
+    await role('service_role');
+    const approval={reference:'pos-'+late,device:'TESTSERIAL',amount_cents:5000,paid_cents:5000,tip_cents:0,currency:'MXN',status:'COMPLETED',transaction:randomUUID()};
+    await db.query('savepoint refund_duplicate');
+    await role('service_role');
+    const duplicateRefund={reference:'pos-'+original,device:'TESTSERIAL',currency:'MXN',transaction:tx,refunded_cents:5000};
+    await db.query('savepoint shared_charge');
+    await db.query('reset role');
+    await db.query('update cafe_private.clip_payments set manual_receipt=upper($2) where request_id=$1',[movedAgain,tx]);
+    await role('service_role');
+    equal(await rpc('pos_clip_record_verified_refund',original,provider,1,duplicateRefund,null),false);
+    await db.query('rollback to savepoint shared_charge');await db.query('release savepoint shared_charge');
+    equal(await rpc('pos_clip_record_verified_refund',original,provider,1,duplicateRefund,null),true);
+    await role('authenticated',ids.admin);
+    equal((await rpc('pos_clip_pending_page',0,'pos-'+original)).length,0);
+    await db.query('rollback to savepoint refund_duplicate');await db.query('release savepoint refund_duplicate');
+    await db.query('savepoint cash_race');
+    await db.query('reset role');
+    await db.query("update cafe_private.clip_payments set evidence=evidence||jsonb_build_object('late_webhook',false) where request_id=$1",[late]);
+    await role('authenticated',ids.admin);
+    equal(await rpc('pos_clip_set_cash_collection',unpaid,true),true);
+    await deny(()=>close(fifth));
+    await deny(()=>rpc('pos_clip_manual_handoff',unpaid,true));
+    await db.query('reset role');
+    await db.query("update cafe_private.clip_payments set evidence=evidence||jsonb_build_object('late_webhook',true) where request_id=$1",[late]);
+    await role('service_role');
+    equal(await rpc('pos_clip_recover_failed_approval',late,lateProvider,0,approval,null),'review');
+    await role('authenticated',ids.admin);
+    equal((await rpc('pos_clip_record_parked_cash',unpaid)).total,50);
+    await role('service_role');
+    equal(await rpc('pos_clip_recover_failed_approval',late,lateProvider,0,approval,null),'duplicate_review');
+    await db.query('rollback to savepoint cash_race');await db.query('release savepoint cash_race');
+    await db.query('savepoint discarded_case');
+    await db.query('reset role');
+    await db.query('update cafe_private.clip_payments set parked_done_at=now() where request_id=$1',[unpaid]);
+    await db.query('delete from cafe_private.inventory_reservations where request_id=$1',[unpaid]);
+    await db.query('update public.pos_inventory_items set quantity=0 where product_id=$1',[product]);
+    await role('service_role');
+    equal(await rpc('pos_clip_recover_failed_approval',late,lateProvider,0,approval,null),'duplicate_review');
+    await role('authenticated',ids.admin);
+    equal((await rpc('pos_clip_pending')).find(row=>row.request_id===late).state,'discarded_capture');
+    equal(await rpc('pos_clip_resolve_duplicate',late,'no_duplicate','no sale exists',0,approval.transaction),false);
+    equal(await rpc('pos_clip_resolve_duplicate',late,'refund_confirmed','refund case 96',0,approval.transaction),true);
+    equal((await rpc('pos_clip_pending')).some(row=>row.request_id===late),false);
+    await db.query('reset role');
+    equal((await db.query('select count(*)::int n from public.orders where request_id=any($1)',[[late,unpaid]])).rows[0].n,0);
+    await db.query("update cafe_private.clip_payments set late_webhook_revision=1 where request_id=$1",[late]);
+    await role('service_role');
+    const refunded={reference:'pos-'+late,device:'TESTSERIAL',currency:'MXN',transaction:approval.transaction,refunded_cents:5000};
+    equal(await rpc('pos_clip_record_verified_refund',late,lateProvider,1,{...refunded,refunded_cents:4999},null),false);
+    equal(await rpc('pos_clip_record_verified_refund',late,lateProvider,1,refunded,null),true);
+    await role('authenticated',ids.admin);
+    equal((await rpc('pos_clip_pending_page',0,'pos-'+late)).length,0);
+    await db.query('rollback to savepoint discarded_case');await db.query('release savepoint discarded_case');
+    await role('service_role');
+    equal(await rpc('pos_clip_recover_failed_approval',late,lateProvider,0,approval,null),'saved');
+    equal(await rpc('pos_clip_recover_failed_approval',late,lateProvider,0,approval,null),'changed');
+    await db.query('reset role');
+    equal((await db.query('select count(*)::int n from public.orders where request_id=any($1)',[[late,unpaid]])).rows[0].n,1);
+    equal((await db.query('select status from cafe_private.clip_shift_adjustments where request_id=$1',[late])).rows[0].status,'approved');
+    equal((await db.query('select quantity from public.pos_inventory_items where product_id=$1',[product])).rows[0].quantity,3);
+    await role('authenticated',ids.admin);await deny(()=>rpc('pos_clip_record_parked_cash',unpaid));
+    const fulfilled=(await rpc('pos_clip_parked')).find(row=>row.requestId===late);
+    equal(fulfilled.state,'completed');
+    equal((await rpc('pos_clip_fulfillment_receipt',fulfilled.order.id)).cashier_id,ids.cashier);
+    equal((await rpc('pos_clip_fulfillment_jobs')).some(row=>row.order_id===fulfilled.order.id),true);
+    await role('authenticated');
+    equal((await rpc('pos_clip_parked')).some(row=>row.requestId===late),false);
+    equal(await rpc('pos_clip_ack_parked',late),false);
+    equal(await rpc('pos_clip_fulfillment_receipt',fulfilled.order.id),null);
+    await role('authenticated',ids.admin);
+    equal(await rpc('pos_clip_ack_parked',late),true);
+    await db.query('savepoint pagination_case');
+    await db.query('reset role');
+    await db.query(`insert into cafe_private.clip_payments(request_id,actor_id,register_id,payload,quote,state,parked_at)
+      select gen_random_uuid(),$1,$2,'{}','{"total":50,"items":[]}','failed',now() from generate_series(1,105)`,[ids.admin,fifth]);
+    await role('authenticated',ids.admin);
+    const page1=await rpc('pos_clip_pending_page',0,null), page2=await rpc('pos_clip_pending_page',100,null);
+    equal(page1.length,101);
+    equal(page2[0].request_id,page1[100].request_id);
+    equal(page2.length>=5,true);
+    equal((await rpc('pos_clip_pending_page',0,'pos-'+page2.at(-1).request_id)).length,1);
+    await db.query('rollback to savepoint pagination_case');await db.query('release savepoint pagination_case');
+    await role('service_role');
+    const backup=JSON.parse(await rpc('pos_business_backup'));
+    equal(backup.tables['cafe_private.clip_payments'].rows.find(row=>row.request_id===movedAgain).previous_attempt_id,moved);
+    equal(backup.tables['cafe_private.clip_shift_adjustments'].rows.find(row=>row.request_id===original).status,'no_charge');
+    equal(Array.isArray(backup.tables['cafe_private.clip_reconcile_queue'].rows),true);
+  } finally {await db.query('rollback');}
+  console.log('PASS '+checks+' Clip unpaid transfer checks across three drawers');
+  return checks;
+}

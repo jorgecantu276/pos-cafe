@@ -9,10 +9,13 @@ import {handleClipWebhook} from '../supabase/functions/clip-webhook/index';
 
 const request=randomUUID(),actor=randomUUID(),provider='pinpad-'+randomUUID();
 const config={enabled:true,tokenReady:true,token:'TEST_ONLY_FAKE_TOKEN',serial:'TESTSERIAL',webhook:'https://test.invalid/functions/v1/clip-webhook'};
-function harness(options:{lost?:boolean;postStatus?: number;change?:Record<string,unknown>;unavailable?:boolean;readiness?:()=>Response|Promise<Response>}={}) {
-  const payment={request_id:request,actor_id:actor,state:'prepared',provider_id:null as string|null,terminal_serial:'TESTSERIAL',webhook_key:randomUUID(),hints:[] as string[],quote:{total:50},result:null as unknown,evidence:null as unknown};
-  let posts=0,settlements=0,checks=0,claims=0;
+function harness(options:{lost?:boolean;postStatus?: number;change?:Record<string,unknown>;unavailable?:boolean;readiness?:()=>Response|Promise<Response>;total?:number;markerStalled?:boolean;markerFirstFailure?:boolean}={}) {
+  const total=options.total??50;
+  const payment={request_id:request,actor_id:actor,state:'prepared',provider_id:null as string|null,terminal_serial:'TESTSERIAL',webhook_key:randomUUID(),hints:[] as string[],quote:{total},result:null as unknown,evidence:null as unknown,parked_at:null as string|null,reader_released_at:null as string|null};
+  let posts=0,settlements=0,checks=0,claims=0,dispatchFinishes=0,settlementEvidence:unknown;
+  let releases=0;
   const db={rpc:async(name:string,args:Record<string,unknown>)=>{
+    if(name==='pos_clip_finish_local_dispatch'){dispatchFinishes++;if(options.markerStalled)return new Promise<never>(()=>{});if(options.markerFirstFailure&&dispatchFinishes===1)return {data:null,error:{code:'NETWORK'}};return {data:true,error:null};}
     if((name==='pos_clip_lookup'||name==='pos_clip_note_provider_payment'))return {data:true,error:null};
     if(name==='pos_clip_get')return {data:structuredClone(payment),error:null};
     if(name==='pos_clip_claim'){claims++;const claimed=payment.state==='prepared';if(claimed)payment.state='dispatching';return {data:{claimed},error:null};}
@@ -21,8 +24,9 @@ function harness(options:{lost?:boolean;postStatus?: number;change?:Record<strin
       if(retired){payment.state='failed';payment.evidence={preflight_failure:args.p_reason};}
       return {data:retired,error:null};
     }
+    if(name==='pos_clip_release_reader'){assert.equal(args.p_provider,provider);assert.equal(args.p_serial,config.serial);releases++;payment.reader_released_at=new Date().toISOString();return {data:true,error:null};}
     if(name==='pos_clip_attach'){payment.provider_id=args.p_provider as string;payment.state='pending';return {data:null,error:null};}
-    if(name==='pos_clip_settle'){settlements++;payment.state=args.p_outcome==='completed'?'completed':'failed';payment.result=payment.state==='completed'?{id:'order',total:50}:null;return {data:payment.result,error:null};}
+    if(name==='pos_clip_settle_checked'){settlements++;settlementEvidence=args.p_evidence;payment.state=args.p_outcome==='completed'?'completed':'failed';payment.result=payment.state==='completed'?{id:'order',total}:null;return {data:payment.result,error:null};}
     assert.fail(`Unexpected RPC ${name}`);
   }} as unknown as Pick<SupabaseClient,'rpc'>;
   const fetcher:typeof fetch=async(url,options)=>{
@@ -37,7 +41,7 @@ function harness(options:{lost?:boolean;postStatus?: number;change?:Record<strin
     assert.ok(String(url).startsWith('https://api.payclip.io/f2f/pinpad/v1/payment'));
     if(options?.method==='POST') {
       posts++;const body=JSON.parse(options.body as string);
-      assert.equal(body.amount,'50.00');assert.equal(body.reference,'pos-'+request);
+      assert.equal(body.amount,total.toFixed(2));assert.equal(body.reference,'pos-'+request);
       assert.equal(body.preferences.is_split_payment_enabled,false);assert.equal(body.preferences.is_tip_enabled,false);
       const callback=new URL(body.webhook_url);assert.equal(callback.searchParams.get('request'),request);assert.equal(callback.searchParams.get('key'),payment.webhook_key);
       return Response.json({pinpad_request_id:provider});
@@ -55,7 +59,7 @@ function harness(options:{lost?:boolean;postStatus?: number;change?:Record<strin
     }
     return fetcher(url,init);
   };
-  return {payment,gateway:new ClipGateway(db,config,sending),get posts(){return posts;},get settlements(){return settlements;},get checks(){return checks;},get claims(){return claims;}};
+  return {payment,gateway:new ClipGateway(db,config,sending),get posts(){return posts;},get releases(){return releases;},get settlements(){return settlements;},get checks(){return checks;},get claims(){return claims;},get dispatchFinishes(){return dispatchFinishes;},get settlementEvidence(){return settlementEvidence;}};
 }
 test('CLIP placeholder/configuration cannot enable charges or expose the token to UI flags',()=>{
   const env={POS_CLIP_ENABLED:'1',POS_CLIP_TOKEN:'REPLACE_WITH_CLIP_BASIC_TOKEN',POS_CLIP_SERIAL:'TESTSERIAL',NEXT_PUBLIC_SUPABASE_URL:'https://test-project.supabase.co',SUPABASE_SERVICE_ROLE_KEY:'test'};
@@ -66,7 +70,19 @@ test('CLIP placeholder/configuration cannot enable charges or expose the token t
 test('concurrent/replayed CLIP starts dispatch one provider POST and verified approval settles the saved sale',async()=>{
   const h=harness();await Promise.all([h.gateway.start(request,actor),h.gateway.start(request,actor)]);
   assert.equal(h.posts,1);assert.equal(h.payment.state,'completed');
+  assert.equal(h.dispatchFinishes,1);
   const before=h.settlements;const replay=await h.gateway.start(request,actor);assert.equal(replay.state,'completed');assert.equal(h.posts,1);assert.equal(h.settlements,before);
+});
+test('a stalled dispatch marker cannot hold checkout or send a second charge',async()=>{
+  const h=harness({markerStalled:true});
+  const result=await h.gateway.start(request,actor);
+  assert.equal(result.state,'completed');assert.equal(h.posts,1);assert.equal(h.settlements,1);assert.equal(h.dispatchFinishes,2);
+  await h.gateway.start(request,actor);assert.equal(h.posts,1);
+});
+test('a transient marker failure is retried without another provider charge',async()=>{
+  const h=harness({markerFirstFailure:true});
+  assert.equal((await h.gateway.start(request,actor)).state,'completed');
+  assert.equal(h.dispatchFinishes,2);assert.equal(h.posts,1);assert.equal(h.settlements,1);
 });
 test('an absent, inactive or unverified terminal never creates a provider intent or claims a request',async()=>{
   const active={serial_number:config.serial,status:'active'};
@@ -77,6 +93,7 @@ test('an absent, inactive or unverified terminal never creates a provider intent
     ()=>Response.json([active,{...active,status:'expired'}]),
     ()=>Response.json([{...active,expires_at:new Date(Date.now()-1000).toISOString()}]),
     ()=>Response.json([{...active,expires_at:'bad-date'}]),
+    ()=>Response.json([{...active,expired_at:new Date(Date.now()-1000).toISOString(),expires_at:new Date(Date.now()+5000).toISOString()}]),
     ...[401,403,429,503].map(status=>()=>Response.json([active],{status})),
     ()=>Response.json({devices:[active]}),
     ()=>new Response('upstream failure',{status:502}),
@@ -90,6 +107,21 @@ test('an absent, inactive or unverified terminal never creates a provider intent
     assert.equal(h.checks,1);assert.equal(h.posts,0);assert.equal(h.claims,0);assert.equal(h.settlements,0);
   }
 });
+test('a parked rejection with conflicting detail releases the device without settling the payment',async()=>{
+  const detail={pages:{total:1,total_results:1},results:[{status:'rejected',currency:'MXN',paid_amount:50,device:{id:config.serial},amount_refunded:0}]};
+  for (const [status,serial,expected] of [['REJECTED',config.serial,1],['PENDING',config.serial,0],['REJECTED','OTHER',0]] as const) {
+    const h=harness({change:{status,amount_paid:'0.00',serial_number_pos:serial,detail}});
+    h.payment.state='pending';h.payment.provider_id=provider;h.payment.parked_at='2026-12-12';
+    await h.gateway.status(request,actor);
+    assert.equal(h.releases,expected);assert.equal(h.settlements,0);assert.equal(h.posts,0);
+  }
+  const h=harness({change:{status:'REJECTED',amount_paid:'0.00',serial_number_pos:config.serial,detail}});
+  h.payment.state='pending';h.payment.provider_id=provider;h.payment.parked_at='2026-12-12';
+  assert.equal((await h.gateway.status(request,null,undefined,false,{admin:actor,confirmation:'CASO-12345'})).state,'failed');
+  assert.equal(h.releases,1);assert.equal(h.settlements,1);
+  assert.equal((h.settlementEvidence as {detail_paid_amount_cents:number}).detail_paid_amount_cents,5000);
+});
+
 test('an ambiguous error after PinPad dispatch keeps the original attempt and never resends',async()=>{
   for (const postStatus of [401,404,429,500,503,504]) {
     const h=harness({postStatus});
@@ -108,6 +140,7 @@ test('reader display distinguishes active, expired and unavailable without sendi
     if (status.state === 'active') assert.equal(status.validForMs, 10_000);
     assert.ok(Number.isFinite(Date.parse(status.checkedAt)));
     assert.deepEqual([h.checks,h.posts,h.claims,h.settlements],[1,0,0,0]);
+    assert.equal(h.dispatchFinishes,0);
   }
 });
 
@@ -159,6 +192,7 @@ test('failed readiness cannot undo a request another caller already claimed',asy
 });
 test('a lost provider creation acknowledgment never resends; a late verified callback hint recovers the payment',async()=>{
   const h=harness({lost:true});await h.gateway.start(request,actor);await h.gateway.start(request,actor);
+  assert.equal(h.dispatchFinishes,1);
   assert.equal(h.posts,1);assert.equal(h.payment.state,'dispatching');assert.equal(h.settlements,0);
   h.payment.hints=[provider];assert.equal((await h.gateway.status(request,actor)).state,'completed');assert.equal(h.posts,1);assert.equal(h.settlements,1);
   assert.equal(h.checks,1);
@@ -170,9 +204,56 @@ test('an approved PinPad payment with tip only in the verified transaction settl
   assert.equal(h.posts,1);
   assert.equal(h.settlements,1);
 });
+test('an approved payment combines the verified card and loyalty amounts exactly once',async()=>{
+  const detail={pages:{total:1,total_results:1},results:[{transaction_id:randomUUID(),status:'approved',currency:'MXN',amount:225,paid_amount:211.21,tip_amount:0,amount_refunded:0,device:{id:'TESTSERIAL'},payment_method:{card:{loyalty:{apply:'true',spent_points:100,amount:13.79}}}}]};
+  const h=harness({total:225,change:{status:'APPROVED',amount:'225.00',amount_paid:'225.00',detail}});
+  assert.equal((await h.gateway.start(request,actor)).state,'completed');
+  assert.equal((await h.gateway.status(request,actor)).state,'completed');
+  assert.equal(h.posts,1);assert.equal(h.settlements,1);
+  assert.equal((h.settlementEvidence as Record<string,unknown>).transaction_paid_cents,21121);
+  assert.equal((h.settlementEvidence as Record<string,unknown>).loyalty_cents,1379);
+  assert.equal(JSON.stringify(h.settlementEvidence).includes('spent_points'),false);
+});
+test('loyalty cannot turn a partial or contradictory payment into a sale',async()=>{
+  for(const loyalty of [undefined,{apply:'false',spent_points:100,amount:3.06},{apply:'true',spent_points:0,amount:3.06},
+    {apply:'true',spent_points:true,amount:3.06},{apply:'true',spent_points:'100',amount:3.06},
+    {apply:'true',spent_points:100,amount:3.05},{apply:'true',spent_points:100,amount:'bad'}]) {
+    const detail={pages:{total:1,total_results:1},results:[{transaction_id:randomUUID(),status:'approved',currency:'MXN',amount:50,paid_amount:46.94,tip_amount:0,amount_refunded:0,device:{id:'TESTSERIAL'},payment_method:{card:{loyalty}}}]};
+    const h=harness({change:{status:'APPROVED',detail}});await h.gateway.start(request,actor);
+    assert.equal(h.settlements,0);assert.notEqual(h.payment.state,'completed');
+  }
+});
+test('a full card amount with contradictory active loyalty remains in review',async()=>{
+  const detail={pages:{total:1,total_results:1},results:[{transaction_id:randomUUID(),status:'approved',currency:'MXN',amount:50,paid_amount:50,tip_amount:0,amount_refunded:0,device:{id:'TESTSERIAL'},payment_method:{card:{loyalty:{apply:'true',spent_points:100,amount:'bad'}}}}]};
+  const h=harness({change:{detail}});assert.notEqual((await h.gateway.start(request,actor)).state,'completed');
+});
+test('loyalty never bypasses reader, refund, tip or pagination checks',async()=>{
+  for(const change of [{device:{id:'OTHER'}},{currency:'USD'},{amount_refunded:1},{tip_amount:1}]) {
+    const detail={pages:{total:1,total_results:1},results:[{transaction_id:randomUUID(),status:'approved',currency:'MXN',amount:50,paid_amount:46.94,tip_amount:0,amount_refunded:0,device:{id:'TESTSERIAL'},payment_method:{card:{loyalty:{apply:'true',spent_points:100,amount:3.06}}},...change}]};
+    const h=harness({change:{detail}});await h.gateway.start(request,actor);assert.equal(h.settlements,0);
+  }
+});
+test('unconfirmed all-points and documented multiple-result cases remain pending without repeating POST',async()=>{
+  const transaction={transaction_id:randomUUID(),status:'approved',currency:'MXN',amount:50,paid_amount:0,tip_amount:0,amount_refunded:0,
+    device:{id:'TESTSERIAL'},payment_method:{card:{loyalty:{apply:'true',spent_points:100,amount:50}}}};
+  const full=harness({change:{status:'COMPLETED',detail:{pages:{total:1,total_results:1},results:[transaction]}}});
+  assert.notEqual((await full.gateway.start(request,actor)).state,'completed');assert.equal(full.posts,1);assert.equal(full.settlements,0);
+  for (const detail of [
+    // Clip documents multiple transactions per intent. A subset is not proof
+    // of the whole amount or of which payment(s) succeeded.
+    {pages:{total:1,total_results:2},results:[{...transaction,paid_amount:25},{...transaction,transaction_id:randomUUID(),paid_amount:25}]},
+    {pages:{total:2,total_results:2},results:[{...transaction,paid_amount:50}]},
+  ]) {
+    const h=harness({change:{status:'COMPLETED',detail}});
+    await h.gateway.start(request,actor);
+    await h.gateway.status(request,actor);
+    assert.notEqual(h.payment.state,'completed');assert.equal(h.settlements,0);assert.equal(h.posts,1);
+  }
+});
 test('wrong amounts, references, device/currency, partial payments and malformed approval remain unresolved',async()=>{
   const detail=(change:Record<string,unknown>)=>({pages:{total:1,total_results:1},results:[{transaction_id:randomUUID(),status:'approved',currency:'MXN',amount:50,paid_amount:50,tip_amount:0,amount_refunded:0,device:{id:'TESTSERIAL'},...change}]});
   for(const change of [{amount:'51.00'},{amount_paid:'49.00'},{reference:'other'},{tip_amount:'1.00'},
+    {amount_refunded:'1.00'},{paid_amount:'49.00'},{captured_amount:'49.00'},{amount_captured:'49.00'},
     {detail:detail({currency:'USD'})},{detail:detail({device:{id:'OTHER'}})},{detail:detail({status:'declined'})},
     {detail:detail({amount_refunded:50})},{detail:{pages:{total:2,total_results:2},results:[]}}, {detail:undefined},
     {tip_amount:undefined,detail:detail({tip_amount:undefined})},{tip_amount:undefined,detail:detail({tip_amount:1})}]) {
@@ -187,7 +268,10 @@ test('webhook validates nonce/event shape and stores a hint, never an approval o
   const send:typeof fetch=async(url,init)=>{calls++;assert.equal(String(url),'https://local-test.invalid/rest/v1/rpc/pos_clip_notify');
     assert.deepEqual(JSON.parse(init?.body as string),{p_request:request,p_key:key,p_provider:provider});return new Response(null,{status:204});};
   const env=(name:string)=>name==='SUPABASE_URL'?'https://local-test.invalid':name==='SUPABASE_SERVICE_ROLE_KEY'?'fake-service-secret':undefined;
-  const body={id:provider,origin:'pinpad-payments-api',event_type:'PINPAD_INTENT_STATUS_CHANGED',status:'APPROVED'};
+  // PinPad's published example includes metadata in addition to the ID; it
+  // does not provide trustworthy proof of approval in the notification.
+  const body={id:provider,origin:'pinpad-payments-api',event_type:'PINPAD_INTENT_STATUS_CHANGED',
+    external_id:'test-order',merchant_id:randomUUID(),timestamp:1795203136481,status:'APPROVED'};
   assert.equal((await handleClipWebhook(new Request(`https://hook.invalid?request=${request}&key=${key}`,{method:'POST',body:JSON.stringify(body)}),env,send)).status,200);assert.equal(calls,1);
   assert.equal((await handleClipWebhook(new Request(`https://hook.invalid?request=${request}`,{method:'POST',body:JSON.stringify(body)}),env,send)).status,400);assert.equal(calls,1);
 });

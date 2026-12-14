@@ -32,7 +32,10 @@ function fixture(adapter:PrintAdapter){
         {id:order.id,ticket_number:order.ticket_number,status,cashier_id:ids.outgoing,receipt_snapshot:order}}),
       then(resolve:(value:unknown)=>unknown){return Promise.resolve(resolve({error:null,data:names}));}};
     return query;
-  },rpc(){assert.fail('Recovery must not charge or alter business data');}} as unknown as SupabaseClient;
+  },rpc(name:string){
+    assert.ok(['pos_clip_fulfillment_receipt','pos_clip_fulfillment_jobs'].includes(name));
+    return {abortSignal:async()=>({data:null,error:null})};
+  }} as unknown as SupabaseClient;
   const config=printConfig({POS_PRINT_MODE:'mock',POS_PRINT_DATA_DIR:directory});
   const request=(body?:unknown,scope=false)=>handlePrintRequest(new Request(`http://127.0.0.1:3000/api/printing${scope?'?scope=all':''}`,{
     method:body?'POST':'GET',headers:{'X-Pos-Print':'1','Content-Type':'application/json'},body:body?JSON.stringify(body):undefined}),client,journal,config);

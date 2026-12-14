@@ -251,7 +251,10 @@ test('actual API accepts only own completed server snapshot; read/retry never in
         single: async () => ({ error: null, data: table === 'profiles' ? { role: 'cashier', is_active: active }
           : { id: order.id, ticket_number: order.ticket_number, status, cashier_id: owner, receipt_snapshot: order } }) };
       return query;
-    }, rpc() { assert.fail('Printing must never charge or write business data'); } } as unknown as SupabaseClient;
+    }, rpc(name:string) {
+      assert.equal(name,'pos_clip_fulfillment_receipt');
+      return {abortSignal:async()=>({data:null,error:null})};
+    } } as unknown as SupabaseClient;
   const config = printConfig({ POS_PRINT_MODE: 'mock', POS_PRINT_DATA_DIR: directory });
   const request = (body: unknown = { orderId: order.id }) => new Request('http://127.0.0.1:3000/api/printing', {
     method: 'POST', headers: { 'X-Pos-Print': '1', Origin: 'http://127.0.0.1:3000' }, body: JSON.stringify(body) });
@@ -266,6 +269,83 @@ test('actual API accepts only own completed server snapshot; read/retry never in
   } finally { journal.close(); remove(directory); }
   assert.throws(() => requireLocalPrintRequest(new Request('https://remote.example/api/printing', { headers: { 'X-Pos-Print': '1' } })), /dirección configurada/);
   assert.throws(() => requireLocalPrintRequest(new Request('http://127.0.0.1:3000/api/printing', { headers: { 'X-Pos-Print': '1', Origin: 'https://evil.example' } })), /dirección configurada/);
+});
+
+test('the assigned successor can print a recovered sale and see uncertain copies under the original journal', async () => {
+  const directory=scratch(),order=sale();let actor='successor',submitted=0;
+  const config=printConfig({POS_PRINT_MODE:'mock',POS_PRINT_DATA_DIR:directory});
+  const journal=new PrintJournal(path.join(directory,'delegated.sqlite'),{
+    async prepare() {return {async submit(){submitted++;throw Error('Synthetic uncertain submission');},dispose(){}};}
+  });
+  const snapshot={id:order.id,ticket_number:order.ticket_number,status:'completed',cashier_id:'original',receipt_snapshot:order};
+  const client={
+    auth:{getUser:async()=>({data:{user:{id:actor}},error:null})},
+    from(table:string){
+      const query={select:()=>query,eq:()=>query,abortSignal:()=>query,single:async()=>table==='profiles'
+        ? {data:{role:'cashier',is_active:true},error:null} : {data:null,error:{code:'PGRST116'}}};
+      return query;
+    },
+    rpc(name:string){
+      assert.ok(['pos_clip_fulfillment_receipt','pos_clip_fulfillment_jobs'].includes(name));
+      return {abortSignal:async()=>({error:null,data:name==='pos_clip_fulfillment_jobs'
+        ? (actor==='successor'?[{owner:'original',order_id:order.id}]:[])
+        : actor==='successor'?snapshot:null})};
+    }
+  } as unknown as SupabaseClient;
+  const url='http://127.0.0.1:3000/api/printing',headers={'X-Pos-Print':'1',Origin:'http://127.0.0.1:3000'};
+  const post=()=>new Request(url,{method:'POST',headers,body:JSON.stringify({orderId:order.id})});
+  try {
+    await handlePrintRequest(post(),client,journal,config);
+    await handlePrintRequest(post(),client,journal,config); // Replay after a lost response.
+    assert.equal(submitted,2);
+    const result=await handlePrintRequest(new Request(url,{headers}),client,journal,config);
+    assert.deepEqual(result.jobs.map(job=>job.audience).sort(),['barista','customer']);
+    assert.equal(journal.get('successor',order.id).length,0);
+    assert.equal(journal.get('original',order.id).length,2);
+    actor='unrelated';
+    await assert.rejects(handlePrintRequest(post(),client,journal,config),/No se pudo consultar la venta/);
+    assert.equal((await handlePrintRequest(new Request(url,{headers}),client,journal,config)).jobs.length,0);
+  } finally {journal.close();remove(directory);}
+});
+
+test('the print server acknowledges the exact manager task only after checking all journal copies', async () => {
+  const directory=scratch(),order=sale(),requestId='11111111-1111-4111-8111-111111111111';
+  const config=printConfig({POS_PRINT_MODE:'mock',POS_PRINT_DATA_DIR:directory});
+  const transmitted:PrintAudience[]=[];
+  const journal=new PrintJournal(path.join(directory,'manager.sqlite'),{
+    async prepare(job){return {async submit(){transmitted.push(job.audience);},dispose(){}};}
+  });
+  const snapshot={id:order.id,ticket_number:order.ticket_number,status:'completed',cashier_id:'original',receipt_snapshot:order};
+  const client={
+    auth:{getUser:async()=>({data:{user:{id:'manager'}},error:null})},
+    from(table:string){
+      const query={select:()=>query,eq:()=>query,abortSignal:()=>query,single:async()=>({error:null,
+        data:table==='profiles'?{role:'admin',is_active:true}:snapshot})};
+      return query;
+    },
+    rpc(name:string){
+      return {abortSignal:async()=>({error:null,data:name==='pos_clip_manager_prints'?[{requestId,orderId:order.id}]:snapshot})};
+    }
+  } as unknown as SupabaseClient;
+  const post=(managerRequestId=requestId)=>new Request('http://127.0.0.1:3000/api/printing',{
+    method:'POST',headers:{'X-Pos-Print':'1',Origin:'http://127.0.0.1:3000'},body:JSON.stringify({orderId:order.id,managerRequestId})
+  });
+  const acknowledgements:string[][]=[];
+  const acknowledge=async(...args:[string,string,string,AbortSignal])=>{acknowledgements.push(args.slice(0,3) as string[]);return true;};
+  const read=journal.get.bind(journal);
+  try {
+    await assert.rejects(handlePrintRequest(post('22222222-2222-4222-8222-222222222222'),client,journal,config,acknowledge),/asignación/);
+    assert.deepEqual(transmitted,[]);
+    journal.get=(owner,id)=>read(owner,id).filter(job=>job.audience!=='barista');
+    await assert.rejects(handlePrintRequest(post(),client,journal,config,acknowledge),/Faltan copias/);
+    assert.deepEqual(acknowledgements,[]);
+    journal.get=read;
+    const result=await handlePrintRequest(post(),client,journal,config,acknowledge);
+    assert.ok('managerAcknowledged' in result&&result.managerAcknowledged);
+    assert.deepEqual(acknowledgements,[[requestId,order.id,'manager']]);
+    assert.equal(new Set(transmitted).size,transmitted.length);
+    assert.deepEqual(read('original',order.id).map(job=>job.audience).sort(),['barista','customer']);
+  } finally {journal.close();remove(directory);}
 });
 
 for (const lateState of ['cancelled', 'read-failed']) test(`cancellation/eligibility after paused Windows preparation withholds both copies: ${lateState}`, async () => {

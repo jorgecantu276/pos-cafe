@@ -41,6 +41,8 @@ export interface SavedOrder {
 export interface CheckoutReview {
   provider?: 'clip' | 'clip-manual';
   clipMode?: 'manual';
+  manualReceipt?: string;
+  manualReceiptRejected?: boolean;
   startedAt: string;
   total: number;
   orderId?: string;
@@ -49,6 +51,7 @@ export interface CheckoutReview {
   payload?: CheckoutPayload;
 }
 export class CheckoutRejected extends Error {}
+export class ClipReceiptRejected extends CheckoutRejected {}
 export class ClipPaymentPending extends Error {}
 export async function withCheckoutLock<T>(key: string, action: () => Promise<T>): Promise<T> {
   if (!navigator.locks) throw new Error('Actualiza Chrome o Edge para cobrar.');
@@ -63,6 +66,8 @@ export function readCheckoutReview(raw: string | null): CheckoutReview | null {
   if (!value || typeof value !== 'object' || !('startedAt' in value) || typeof value.startedAt !== 'string'
     || !('total' in value) || typeof value.total !== 'number' || !Number.isFinite(value.total)
     || ('provider' in value && value.provider !== 'clip' && value.provider !== 'clip-manual')
+    || ('manualReceipt' in value && (typeof value.manualReceipt !== 'string' || !value.manualReceipt.trim() || value.manualReceipt.length > 120))
+    || ('manualReceiptRejected' in value && (typeof value.manualReceiptRejected !== 'boolean' || !('manualReceipt' in value)))
     || ('clipMode' in value && (value.clipMode !== 'manual' || !('provider' in value)))) throw new Error('No se pudo abrir la venta pendiente. Pide ayuda al responsable antes de cobrar.');
   return value as CheckoutReview;
 }
@@ -105,11 +110,14 @@ export async function executeCheckout(client: Pick<SupabaseClient, 'rpc'>, pendi
     return order as SavedOrder;
   }
   const { data, error } = await withDeadline(() => pending.provider === 'clip-manual'
-    ? client.rpc('pos_clip_record_manual', { p_request: pending.requestId })
+    ? pending.manualReceipt
+      ? client.rpc('pos_clip_record_manual_receipt', { p_request: pending.requestId, p_receipt: pending.manualReceipt })
+      : client.rpc('pos_clip_record_manual', { p_request: pending.requestId })
     : client.rpc('pos_checkout', { p_request: pending.requestId, p_payload: pending.payload }), { timeoutMs });
   if (error) {
     // Only a known rejection can retire the request. A SQLSTATE describing a
     // lost connection or unknown completion still needs exact-identity recovery.
+    if (pending.provider === 'clip-manual' && pending.manualReceipt && ['22023','23505'].includes(error.code)) throw new ClipReceiptRejected(error.message);
     if (isDefinitiveWriteRejection(error.code)) throw new CheckoutRejected(error.message);
     throw new Error(error.message);
   }

@@ -36,7 +36,7 @@ import './printing.css';
 import { rememberSalePrint,rememberPhonePrint } from '@/lib/sale-printing';
 import type { ShiftReport } from '@/lib/shift';
 import { closeRequestKey, closeShift, expenseRequestKey, loadShiftSummary, recoverPendingExpenses, recoverShiftClose, restoreShiftExpenses, saveShiftExpenses, type ShiftSummary } from '@/lib/shift-state';
-import { CheckoutRejected, ClipPaymentPending, checkoutPayload, executeCheckout, readCheckoutReview, withCheckoutLock, type CheckoutReview, type SavedOrder } from '@/lib/checkout';
+import { CheckoutRejected, ClipReceiptRejected, ClipPaymentPending, checkoutPayload, executeCheckout, readCheckoutReview, withCheckoutLock, type CheckoutReview, type SavedOrder } from '@/lib/checkout';
 import { bindCartDraft, cartDraftKey, readCartDraft, type CartDraftBinding } from '@/lib/cart-draft';
 import { withDeadline } from '@/lib/request-deadline';
 import { isDefinitiveWriteRejection } from '@/lib/write-outcome';
@@ -57,6 +57,9 @@ interface ParkedClip {
   state: string;
   order?: SavedOrder;
   blocksCard: boolean;
+  closedShift?: boolean;
+  canAdopt?: boolean;
+  handoffDeferred?: boolean;
 }
 
 const readParkedClip = (data: unknown): ParkedClip[] => {
@@ -70,6 +73,7 @@ const readParkedClip = (data: unknown): ParkedClip[] => {
 export default function POSPage({appearance='workspace',clipEnabled=false,clipConfigured=false,smoothies=false}:{appearance?:'owner'|'prototype'|'workspace';clipEnabled?:boolean;clipConfigured?:boolean;smoothies?:boolean}={}) {
   const reader = useClipReaderStatus(!smoothies && clipEnabled);
   const [manualRecordError, setManualRecordError] = useState('');
+  const [editedManualReceipt,setEditedManualReceipt] = useState<string | null>(null);
   const { items, addItem, removeItem, replaceItem, updateQuantity, getTotal, clearCart,
     orderType, orderNote, pagerNumber, phoneOrder,phoneName,phoneContact,setPhoneOrder,setPhoneName,setPhoneContact,customerId, setOrderType, setOrderNote, setPagerNumber, setCustomerId } = useCartStore();
   const router = useRouter();
@@ -84,12 +88,12 @@ export default function POSPage({appearance='workspace',clipEnabled=false,clipCo
   const [parkedClips,setParkedClips] = useState<ParkedClip[]>([]);
   const [parkedClipError,setParkedClipError] = useState(false);
   const [parkedDetailId,setParkedDetailId] = useState<string | null>(null);
-  const [parkedActionError,setParkedActionError] = useState('');
+  const [parkedReceipt,setParkedReceipt] = useState('');
+  const [adoptingPayment,setAdoptingPayment] = useState(false);
+  const [adoptError,setAdoptError] = useState('');
   const refreshParkedClip = useRef<() => void>(() => {});
   const locallyParkedClipIds = useRef(new Set<string>());
-  const parkedBlocksCard = parkedClipError || parkedClips.some(payment=>payment.blocksCard);
   const checkoutReviewKey = useRef('');
-  const [automaticClipRequest, setAutomaticClipRequest] = useState<string>();
   const [printCheckoutKey, setPrintCheckoutKey] = useState('');
   const [sessionActor, setSessionActor] = useState<string | null>(null);
   const [phonePending,setPhonePending]=useState<PhoneRequest|null>(null),[phoneError,setPhoneError]=useState(''),[phoneBusy,setPhoneBusy]=useState(false);
@@ -287,7 +291,7 @@ export default function POSPage({appearance='workspace',clipEnabled=false,clipCo
     const summary = shift.data ? await restoreShiftExpenses(supabase, localStorage, user.id, shift.data.id, signal) : null;
     if (clipRecovery?.error) throw new Error('No se pudo comprobar si queda un pago Clip pendiente.');
     let parkedClips: ParkedClip[] | undefined;
-    try { if (parked && !parked.error) parkedClips=readParkedClip(parked.data); } catch { /* Leave card blocked until the list is available. */ }
+    try { if (parked && !parked.error) parkedClips=readParkedClip(parked.data); } catch { /* Keep the list error visible independently of reader readiness. */ }
     const checkoutKey=`mi_cafe_checkout_review:${user.id}`;
     // Parking committed before a browser restart must not resurrect its old checkout or cart.
     const stored=localStorage.getItem(checkoutKey);
@@ -585,7 +589,11 @@ export default function POSPage({appearance='workspace',clipEnabled=false,clipCo
 
   const handleOpenCierre = async (action: 'close'|'handoff' = 'close') => {
     if (!registerId || checkoutReview || checkoutInFlight.current) { alert('Resuelve la venta pendiente antes de cerrar el turno.'); return; }
-    if (parkedClipError || parkedClips.length) { alert('Revisa los pagos Clip pendientes antes de cerrar o entregar Caja.'); return; }
+    if (parkedClipError) { alert('No se pudieron consultar los pagos por confirmar. Actualiza la lista antes de cerrar o entregar Caja.'); return; }
+    if (parkedClips.some(payment=>['manual_pending','cash_pending'].includes(payment.state) && !payment.closedShift && !payment.handoffDeferred)) {
+      alert('Termina el registro del cobro manual o del efectivo antes de cerrar o entregar Caja.');
+      return;
+    }
 
     if (expenseInFlight.current || expenseError) { alert('Recupera los gastos antes de abrir el corte.'); return; }
     if (items.length) { alert('Termina o vacía la orden actual antes de cerrar o entregar la caja.'); return; }
@@ -693,6 +701,10 @@ export default function POSPage({appearance='workspace',clipEnabled=false,clipCo
 
   const handleSaveAndClose = async () => {
     if (shiftSaved.current || closingShift.current || expenseInFlight.current || expenseError || !shiftSummary.current) return;
+    if (checkoutReview || checkoutInFlight.current || parkedClipError || parkedClips.some(payment=>['manual_pending','cash_pending'].includes(payment.state) && !payment.closedShift && !payment.handoffDeferred)) {
+      alert('Comprueba el cobro actual y la lista de pagos por confirmar antes de guardar el corte.');
+      return;
+    }
     if (!Number.isFinite(countedCash) || countedCash<0 || countedCash>10000000 || Object.values(breakdown).some(q=>!Number.isInteger(q)||q<0)
       || !Number.isFinite(parseAmount(dollarsInBox)) || parseAmount(dollarsInBox)<0 || Math.round(parseAmount(dollarsInBox)*100)/100!==parseAmount(dollarsInBox)) {
       alert('Revisa el conteo: piezas enteras y dólares con máximo dos decimales, sin cantidades negativas.');return;
@@ -1028,7 +1040,7 @@ export default function POSPage({appearance='workspace',clipEnabled=false,clipCo
     } catch (error) { alert('Error: ' + errorMessage(error)); }
   };
 
-  const processCheckout = async (manualFallbackFor?: string, cardMode?: 'manual'|'automatic', clipRecovery?: {requestId:string; send?:boolean}) => {
+  const processCheckout = async (manualPayment?: { requestId: string; receipt: string }, cardMode?: 'automatic', clipRecovery?: {requestId:string; send?:boolean}) => {
     if (checkoutInFlight.current) return;
     const checkoutKey = checkoutReviewKey.current, binding = cartDraft.current;
     const stillCurrent = () => checkoutKey === checkoutReviewKey.current && binding === cartDraft.current;
@@ -1047,12 +1059,13 @@ export default function POSPage({appearance='workspace',clipEnabled=false,clipCo
         setIsProcessingCheckout(true);
 
         let review = existing;
-        if (manualFallbackFor) {
-          if (existing?.requestId !== manualFallbackFor || existing.provider !== 'clip') {
+        if (manualPayment) {
+          if (existing?.requestId !== manualPayment.requestId || (existing.provider !== 'clip' && !(existing.provider === 'clip-manual' && existing.manualReceiptRejected))) {
             setCheckoutReview(existing);
             return;
           }
-          review = { ...existing, provider: 'clip-manual' };
+          review = { ...existing, provider: 'clip-manual', manualReceipt: manualPayment.receipt, manualReceiptRejected: false };
+          setEditedManualReceipt(null);
           localStorage.setItem(checkoutKey, JSON.stringify(review));
         }
         if (!review) {
@@ -1066,11 +1079,9 @@ export default function POSPage({appearance='workspace',clipEnabled=false,clipCo
           if (!registerId || !orderItems.length || !Number.isFinite(orderTotal) || orderTotal <= 0 || (!cardMode && isPaymentInsufficient)) throw new Error('Revisa la orden, el turno y el importe recibido.');
           const method = cardMode ? 'Tarjeta' : paymentMethod;
           const cash = ['Efectivo','Mixto'].includes(method);
-          if (!cash && parkedBlocksCard) throw new Error('Clip tiene un pago pendiente. Por ahora cobra en efectivo.');
           if (cash && !smoothies && !Number.isInteger(parseAmount(amountReceivedUSD))) throw new Error('Recibe dólares enteros. El cambio se entrega en pesos.');
           review = { startedAt: new Date().toISOString(), total: orderTotal, requestId: selectedPhoneOrder?crypto.randomUUID():binding!.requestId(),
             ...(clipEnabled && method==='Tarjeta' ? {provider:'clip' as const} : {}),
-            ...(cardMode==='manual' ? {clipMode:'manual' as const} : {}),
             payload: checkoutPayload(orderItems, {
               register_id: registerId, expected_total: orderTotal, payment_method: method.toLowerCase(),
               tender_mxn: cash ? parseAmount(amountReceivedMXN) : 0, tender_usd: cash ? parseAmount(amountReceivedUSD) : 0,
@@ -1081,9 +1092,6 @@ export default function POSPage({appearance='workspace',clipEnabled=false,clipCo
           // Persist the exact identity and payload before the first request.
           writtenReview = JSON.stringify(review);
           localStorage.setItem(checkoutKey, writtenReview);
-        }
-        if (review.provider === 'clip' && ((!wasRecovery && cardMode === 'automatic') || (clipRecovery?.send && review.clipMode !== 'manual'))) {
-          setAutomaticClipRequest(review.requestId);
         }
         setCheckoutReview(review);
         manualRecording = review.provider === 'clip-manual';
@@ -1121,6 +1129,16 @@ export default function POSPage({appearance='workspace',clipEnabled=false,clipCo
         if (stillCurrent()) setCheckoutReview(null);
       }
       if (!stillCurrent()) return;
+      if (manualRecording && error instanceof ClipReceiptRejected) {
+        try {
+          const saved = readCheckoutReview(localStorage.getItem(checkoutKey));
+          if (saved?.provider === 'clip-manual' && saved.manualReceipt) {
+            const rejected = {...saved, manualReceiptRejected:true};
+            localStorage.setItem(checkoutKey,JSON.stringify(rejected));
+            setCheckoutReview(rejected);
+          }
+        } catch { /* Keep exact replay available if local recovery storage failed. */ }
+      }
       if (manualRecording) setManualRecordError(error instanceof CheckoutRejected
         ? `${errorMessage(error)} No vuelvas a cobrar; consulta al responsable.`
         : 'Caja no confirmó el registro. Usa Comprobar venta sin volver a cobrar.');
@@ -1135,15 +1153,10 @@ export default function POSPage({appearance='workspace',clipEnabled=false,clipCo
   };
 
   const beginCardPayment = () => {
-    if (!clipEnabled || parkedBlocksCard || reader?.state !== 'active') return;
+    if (!clipEnabled) return;
+    // The server checks the dispatch claim and fresh device evidence.
     void processCheckout(undefined,'automatic');
   };
-
-  const beginManualCardPayment = () => {
-    if (!clipEnabled || checkoutReview || parkedBlocksCard) return;
-    void processCheckout(undefined,'manual');
-  };
-  const clipCardBlocked = parkedBlocksCard || reader?.state !== 'active';
 
   const changeClipHandoff = async (requestId: string) => {
     const key = checkoutReviewKey.current, binding = cartDraft.current;
@@ -1178,13 +1191,13 @@ export default function POSPage({appearance='workspace',clipEnabled=false,clipCo
     });
   };
 
-  const parkClip = async () => {
+  const parkClip = async (releaseManual = false) => {
     if (checkoutInFlight.current || !checkoutReview?.requestId || checkoutReview.provider!=='clip') throw new Error('Comprueba el pago antes de dejarlo en revisión.');
     const requestId=checkoutReview.requestId,key=checkoutReviewKey.current,binding=cartDraft.current;
     await withCheckoutLock(key,async()=>{
       const review=readCheckoutReview(localStorage.getItem(key));
       if (key!==checkoutReviewKey.current || binding!==cartDraft.current || review?.requestId!==requestId || review.provider!=='clip') throw new Error('El pago pendiente cambió.');
-      const {data,error}=await withDeadline(()=>supabase.rpc('pos_clip_park',{p_request:requestId}));
+      const {data,error}=await withDeadline(()=>supabase.rpc(releaseManual ? 'pos_clip_release_manual_reader' : 'pos_clip_park',{p_request:requestId}));
       if (error || data!==true) throw new Error(error ? errorMessage(error) : 'Caja no confirmó el pago en revisión.');
       if (key!==checkoutReviewKey.current || binding!==cartDraft.current) return;
       locallyParkedClipIds.current.add(requestId);
@@ -1204,23 +1217,73 @@ export default function POSPage({appearance='workspace',clipEnabled=false,clipCo
     refreshParkedClip.current();
   };
 
-  const updateParkedClip = async (requestId: string, action: 'manual'|'record-card'|'record-cash'|'unpaid') => {
+  const updateParkedClip = async (requestId: string, action: 'manual'|'record-card'|'record-cash'|'unpaid'|'release-manual', receipt?: string) => {
     const key=checkoutReviewKey.current;
     const routine={
-      manual:'pos_clip_manual_handoff', 'record-card':'pos_clip_record_manual',
+      manual:'pos_clip_manual_handoff', 'release-manual':'pos_clip_release_manual_reader', 'record-card':'pos_clip_record_manual_receipt',
       'record-cash':'pos_clip_record_parked_cash', unpaid:'pos_clip_return_unpaid',
     }[action];
     const result=await withCheckoutLock(`${key}:parked:${requestId}`,async()=>{
       if (!key || key!==checkoutReviewKey.current) throw new Error('La sesión está cambiando.');
-      const {data,error}=await withDeadline(()=>supabase.rpc(routine,{p_request:requestId,...(action==='manual'?{p_begin:true}:{})}));
-      if (error) throw new Error(errorMessage(error));
+      const receiptKey = `${key}:clip-receipt:${requestId}`;
+      if (action==='record-card' && receipt) localStorage.setItem(receiptKey,receipt);
+      const {data,error}=await withDeadline(()=>supabase.rpc(routine,{
+        p_request:requestId,
+        ...(action==='manual'?{p_begin:true}:{}),
+        ...(action==='record-card'?{p_receipt:receipt}:{}),
+      }));
+      if (error || (action==='release-manual' && data!==true)) throw new Error(error ? errorMessage(error) : 'El cobro manual cambió. Actualiza los pagos pendientes.');
       if (key!==checkoutReviewKey.current) return false;
       if (action==='unpaid') setParkedClips(current=>current.filter(payment=>payment.requestId!==requestId));
+      if (action==='record-card') localStorage.removeItem(receiptKey);
       if (action!=='manual') setParkedDetailId(null);
       return action!=='manual' || data===true;
     });
     refreshParkedClip.current();
     return result;
+  };
+
+  const setCashCollection = async (requestId:string, begin:boolean) => {
+    const key=checkoutReviewKey.current;
+    await withCheckoutLock(`${key}:parked:${requestId}`,async()=>{
+      if (!key || key!==checkoutReviewKey.current) throw new Error('La sesión cambió.');
+      const {data,error}=await withDeadline(()=>supabase.rpc('pos_clip_set_cash_collection',{p_request:requestId,p_begin:begin}));
+      if (error || data!==true) throw new Error(error ? errorMessage(error) : 'El cobro cambió.');
+    });
+    refreshParkedClip.current();
+  };
+
+  const openParkedPayment = (requestId: string) => {
+    let receipt = '';
+    try { receipt = localStorage.getItem(`${checkoutReviewKey.current}:clip-receipt:${requestId}`) ?? ''; }
+    catch { /* The server remains the authority if local recovery storage is unavailable. */ }
+    setParkedReceipt(receipt);
+    setAdoptError('');
+    setParkedDetailId(requestId);
+  };
+
+  const recoverUnpaidOrder = async (payment: ParkedClip) => {
+    if (adoptingPayment || !registerId) return;
+    const key = checkoutReviewKey.current;
+    setAdoptingPayment(true);
+    setAdoptError('');
+    try {
+      await withCheckoutLock(`${key}:parked:${payment.requestId}`, async () => {
+        if (key !== checkoutReviewKey.current) return;
+        const { data, error } = await withDeadline(()=>supabase.rpc('pos_clip_adopt_unpaid',{p_request:payment.requestId}));
+        if (error || typeof data?.requestId !== 'string') throw new Error('No se confirmó el pedido en este turno.');
+        if (key !== checkoutReviewKey.current) return;
+        setParkedClips(current=>current.map(row=>row.requestId===payment.requestId
+          ? {...row, requestId:data.requestId, closedShift:false, canAdopt:false}
+          : row));
+        openParkedPayment(data.requestId);
+      });
+    } catch {
+      if (key === checkoutReviewKey.current) setAdoptError('No se pudo recuperar el pedido. Actualiza la lista y vuelve a intentar.');
+    } finally {
+      setAdoptingPayment(false);
+      refreshParkedClip.current();
+    }
   };
 
   const handleDiscardCheckout = async () => {
@@ -1281,22 +1344,22 @@ export default function POSPage({appearance='workspace',clipEnabled=false,clipCo
   const clipReview = checkoutReview?.provider === 'clip' || checkoutReview?.provider === 'clip-manual';
   const parkedDetail=parkedClips.find(payment=>payment.requestId===parkedDetailId);
   const clipReviewNotice = (parkedClipError || parkedClips.length>0) && <div role="status" className="phone-order-notice">
-    <div><strong>{parkedClips.length===1?'Pago Clip pendiente':parkedClips.length>1?`${parkedClips.length} pagos Clip pendientes`:'Clip no disponible'}</strong>
-      <span>{parkedClips.length===1 && <>{parkedClips[0].pagerNumber!=null?`Control #${parkedClips[0].pagerNumber} · `:''}${parkedClips[0].total.toFixed(2)} MXN. </>}{(parkedClipError || parkedBlocksCard) && 'Por ahora, cobra en efectivo.'}</span></div>
+    {parkedClipError ? <span>No se pudo actualizar la lista de pagos por confirmar.</span> :
+      <span>{parkedClips.length === 1 ? '1 pago por confirmar' : `${parkedClips.length} pagos por confirmar`}</span>}
     <button type="button" disabled={isProcessingCheckout || showCheckoutModal || showPostSaleModal} onClick={()=>{
       if (!parkedClips.length) { refreshParkedClip.current(); return; }
-      setParkedActionError('');
-      setParkedDetailId(parkedClips.length===1?parkedClips[0].requestId:'');
+      if (parkedClips.length === 1) openParkedPayment(parkedClips[0].requestId);
+      else setParkedDetailId('');
     }}>{parkedClips.length===1?'Ver pago':parkedClips.length?'Ver pagos':'Actualizar'}</button>
   </div>;
   const clipReaderStatus = !smoothies && (clipEnabled || clipConfigured || clipReview || parkedClips.length>0)
-    ? <ClipReaderStatus status={reader} paymentPending={clipReview || parkedBlocksCard} automaticOff={!clipEnabled} /> : null;
+    ? <ClipReaderStatus status={reader} paymentPending={clipReview} automaticOff={!clipEnabled} /> : null;
   const clipPaymentStatus = checkoutReview?.provider === 'clip' && checkoutReview.requestId && checkoutReview.payload && (
-    <ClipPaymentStatus key={checkoutReview.requestId} requestId={checkoutReview.requestId} total={checkoutReview.total} manualOnly={checkoutReview.clipMode==='manual'} autoFallback={automaticClipRequest===checkoutReview.requestId}
+    <ClipPaymentStatus key={checkoutReview.requestId} requestId={checkoutReview.requestId} total={checkoutReview.total} manualOnly={checkoutReview.clipMode==='manual'}
       onReady={send => void processCheckout(undefined,undefined,{requestId:checkoutReview.requestId!,send})}
       onHandoff={() => changeClipHandoff(checkoutReview.requestId!)}
-      onRecordManual={() => void processCheckout(checkoutReview.requestId)}
-      onReviewLater={parkedClipError?undefined:parkClip}
+      onRecordManual={receipt => processCheckout({requestId:checkoutReview.requestId!,receipt})}
+      onReviewLater={()=>parkClip()} onReleaseManual={()=>parkClip(true)}
       onDiscard={() => returnUnpaidClip(checkoutReview.requestId!)}/>
   );
   const checkoutRecovery = checkoutReview && !clipReview && !isProcessingCheckout && (
@@ -1329,8 +1392,7 @@ export default function POSPage({appearance='workspace',clipEnabled=false,clipCo
   const checkoutProps = {
     total:checkoutTotal,method:paymentMethod,mxn:amountReceivedMXN,usd:amountReceivedUSD,exchangeRate:parseAmount(exchangeRate),
     pagerNumber:selectedPhoneOrder?null:pagerNumber,onPagerNumber:selectedPhoneOrder||smoothies?undefined:setPagerNumber,
-    smoothies,clipEnabled,onClipCard:clipEnabled || parkedBlocksCard ? beginCardPayment : undefined,clipCardBlocked,
-    onManualCard:clipEnabled && !parkedBlocksCard ? beginManualCardPayment : undefined,
+    smoothies,clipEnabled,onClipCard:clipEnabled ? beginCardPayment : undefined,
     phoneOrderLabel:selectedPhoneOrder?`Pedido por teléfono #${selectedPhoneOrder.folio} · ${selectedPhoneOrder.contact_name}`:undefined,
     orderType:selectedPhoneOrder?.snapshot.order_type??orderType,note:selectedPhoneOrder?.snapshot.order_note??orderNote,
     busy:isProcessingCheckout,insufficient:isPaymentInsufficient,onMethod:(method:string)=>{
@@ -1341,11 +1403,20 @@ export default function POSPage({appearance='workspace',clipEnabled=false,clipCo
     onNote:selectedPhoneOrder?()=>{}:setOrderNote,onConfirm:()=>void processCheckout(),
     onClose:()=>{setShowCheckoutModal(false);setSelectedPhoneOrder(null);},
   };
+  const correctedReceipt = (editedManualReceipt ?? checkoutReview?.manualReceipt ?? '').trim();
   const clipContent = clipReview && (isProcessingCheckout || !clipPaymentStatus
     ? <div className="workspace-dialog-content caja-clip-content" aria-busy={isProcessingCheckout}>
         <strong className="caja-clip-amount">{new Intl.NumberFormat('es-MX',{style:'currency',currency:'MXN'}).format(checkoutReview.total)} <small className="text-lg">MXN</small></strong>
         <p role="status" className="text-base font-semibold">{isProcessingCheckout?'Revisando pago…':manualRecordError || 'Revisa la venta antes de volver a cobrar.'}</p>
-        {!isProcessingCheckout && <button type="button" className="workspace-primary" onClick={() => void processCheckout()}>Comprobar venta</button>}
+        {!isProcessingCheckout && (checkoutReview.manualReceiptRejected && checkoutReview.requestId ? <form onSubmit={event=>{
+          event.preventDefault();
+          if (correctedReceipt) void processCheckout({requestId:checkoutReview.requestId!,receipt:correctedReceipt});
+        }}>
+          <label>Corrige el folio del comprobante Clip
+            <input value={editedManualReceipt ?? checkoutReview.manualReceipt ?? ''} maxLength={120} onChange={event=>setEditedManualReceipt(event.target.value)}/>
+          </label>
+          <button type="submit" className="workspace-primary" disabled={!correctedReceipt}>Guardar venta</button>
+        </form> : <button type="button" className="workspace-primary" onClick={() => void processCheckout()}>Comprobar venta</button>)}
       </div>
     : clipPaymentStatus);
   const savedWorkspaceContent = showPostSaleModal && appearance==='workspace' && <>
@@ -1490,6 +1561,7 @@ export default function POSPage({appearance='workspace',clipEnabled=false,clipCo
              <div className="pos-closing-summary">
                 <div className="space-y-4">
                   <h2 className="text-2xl font-semibold tracking-tighter mb-4">Resumen del Turno</h2>
+                  {parkedClips.length>0 && <p role="status">Los pagos por confirmar se conservan para revisión. El corte guardado mantiene los importes de este turno.</p>}
 
                   <div className="space-y-2.5">
                     <div className="flex justify-between items-center bg-white/5 p-3 rounded-xl">
@@ -1891,19 +1963,27 @@ export default function POSPage({appearance='workspace',clipEnabled=false,clipCo
         paymentStage={clipReview ? {kind:'clip',content:clipContent} : showPostSaleModal ? {kind:'saved',content:savedWorkspaceContent,onClose:handleNextOrder} : undefined}/>}
       {!sharedCajaPayment && clipReview && <WorkspaceDialog title="Pago con tarjeta" className="caja-clip-dialog">{clipContent}</WorkspaceDialog>}
       {parkedDetailId!==null && !clipReview && !showCheckoutModal && !showPostSaleModal && <WorkspaceDialog
-        title="Pagos Clip pendientes" className="caja-clip-dialog" onClose={()=>setParkedDetailId(null)}>
-        {parkedDetail && parkedDetail.state!=='completed' ? <>
-          {parkedActionError && <p role="alert" className="px-6 pt-3">{parkedActionError}</p>}
+        title="Pagos por confirmar" className="caja-clip-dialog" onClose={()=>setParkedDetailId(null)}>
+        {parkedDetail?.canAdopt === true ? <div className="workspace-dialog-content">
+          <p>Clip confirmó que este pedido no tuvo un cobro. Recupéralo para continuar en este turno.</p>
+          <button type="button" className="workspace-primary" disabled={adoptingPayment || !registerId} onClick={()=>void recoverUnpaidOrder(parkedDetail)}>
+            {adoptingPayment ? 'Recuperando…' : 'Recuperar pedido'}
+          </button>
+          {adoptError && <p role="alert">{adoptError}</p>}
+        </div> : parkedDetail && parkedDetail.state!=='completed' ? <>
           <ClipPaymentStatus key={parkedDetail.requestId} requestId={parkedDetail.requestId} total={parkedDetail.total} parked
             onReady={send=>{if (send!==true) { refreshParkedClip.current(); setParkedDetailId(null); }}}
             onHandoff={()=>updateParkedClip(parkedDetail.requestId,'manual')}
-            onRecordManual={()=>void updateParkedClip(parkedDetail.requestId,'record-card').catch(()=>setParkedActionError('Revisa si el pago quedó guardado.'))}
+            initialReceipt={parkedReceipt}
+            onReleaseManual={async()=>{await updateParkedClip(parkedDetail.requestId,'release-manual');}}
+            onRecordManual={async receipt => { await updateParkedClip(parkedDetail.requestId,'record-card',receipt); }}
+            onCashCollection={begin=>setCashCollection(parkedDetail.requestId,begin)}
             onRecordCash={async()=>{await updateParkedClip(parkedDetail.requestId,'record-cash');}}
             onDiscard={async()=>{await updateParkedClip(parkedDetail.requestId,'unpaid');}}/>
         </> : <div className="workspace-dialog-content">
           {parkedDetail?.state==='completed' && <p>{parkedDetail.order?.status==='cancelled' ? 'Venta cancelada.' : 'Venta guardada. Preparando ticket.'}</p>}
           {!parkedDetail && !parkedClips.length && <p>No hay pagos pendientes.</p>}
-          {!parkedDetail && parkedClips.map(payment=><button className="mb-2 w-full" type="button" key={payment.requestId} onClick={()=>{setParkedActionError('');setParkedDetailId(payment.requestId);}}>
+          {!parkedDetail && parkedClips.map(payment=><button className="mb-2 w-full" type="button" key={payment.requestId} onClick={()=>openParkedPayment(payment.requestId)}>
             {payment.pagerNumber!=null?`Control #${payment.pagerNumber} · `:''}${payment.total.toFixed(2)} MXN
           </button>)}
         </div>}
@@ -1986,7 +2066,7 @@ export default function POSPage({appearance='workspace',clipEnabled=false,clipCo
                     <label className="text-[10px] font-black uppercase text-[#86868b] tracking-widest block mb-3">Método de Pago</label>
                     <div className="grid grid-cols-3 gap-3">
                       {['Efectivo', 'Mixto', 'Tarjeta'].map(method => (
-                         <button key={method} disabled={isProcessingCheckout || (method === 'Tarjeta' && (parkedBlocksCard || (clipEnabled && clipCardBlocked)))} onClick={() => {
+                         <button key={method} disabled={isProcessingCheckout || (method === 'Tarjeta' && clipEnabled && !validPagerNumber(pagerNumber))} onClick={() => {
                               if (method === 'Tarjeta' && clipEnabled) { beginCardPayment(); return; }
                               setPaymentMethod(method);
                               if (method === 'Tarjeta' || method === 'Otro') { setAmountReceivedMXN(getTotal()); setAmountReceivedUSD(''); }
@@ -1996,7 +2076,6 @@ export default function POSPage({appearance='workspace',clipEnabled=false,clipCo
                           </button>
                       ))}
                     </div>
-                    {clipEnabled && <button type="button" className="mt-2 min-h-11 text-sm font-semibold text-[#0069dd]" disabled={isProcessingCheckout || !validPagerNumber(pagerNumber)} onClick={beginManualCardPayment}>Cobrar en Clip</button>}
                  </div>
 
                  <div className="space-y-3 mb-8">

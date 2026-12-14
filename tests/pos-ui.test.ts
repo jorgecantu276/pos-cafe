@@ -12,7 +12,6 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { JSDOM } from 'jsdom';
 import { act, createElement } from 'react';
-import { createRoot } from 'react-dom/client';
 import type { ComponentType } from 'react';
 import * as ts from 'typescript';
 import * as cart from '../store/useCartStore';
@@ -33,7 +32,7 @@ import PagerPicker from '../app/register/PagerPicker';
 import PhoneOrders,{PhoneOrderContact} from '../app/register/PhoneOrders';
 import * as phoneOrders from '../lib/phone-orders';
 
-for(const [appearance, role, clipEnabled, manual, inactiveReader, parkedRun, confirmedFailure] of [['owner','cashier',false,false,false,false],['prototype','cashier',false,false,false,false],['workspace','cashier',false,false,false,false],['workspace','admin',false,false,false,false],['workspace','admin',true,false,false,false],['workspace','cashier',true,true,false,false],['workspace','cashier',true,true,true,false],['workspace','admin',true,false,false,true],['workspace','cashier',true,false,false,false,true]] as const) test(confirmedFailure ? 'Caja automatically opens manual payment for a verified PinPad failure in the same checkout' : parkedRun ? 'Caja parks a pending Clip sale, keeps a distinct cash order usable, then prints the approved sale in the background' : `the actual ${appearance} ${role} POS ${manual?`with manual Clip (${inactiveReader?'red':'green'}) `:clipEnabled?'with CLIP ':''}preserves recovery and automatically dispatches both synthetic copies`, async () => {
+for(const [appearance, role, clipEnabled, manual, inactiveReader, parkedRun, confirmedFailure] of [['owner','cashier',false,false,false,false],['prototype','cashier',false,false,false,false],['workspace','cashier',false,false,false,false],['workspace','admin',false,false,false,false],['workspace','admin',true,false,false,false],['workspace','cashier',true,true,false,false],['workspace','cashier',true,true,true,false],['workspace','admin',true,false,false,true],['workspace','cashier',true,false,false,false,true]] as const) test(confirmedFailure ? 'Caja offers manual payment only after a verified PinPad failure in the same checkout' : parkedRun ? 'Caja parks a pending Clip sale, completes unrelated cash and card sales, then prints the late approval in the background' : `the actual ${appearance} ${role} POS ${manual?`with manual Clip (${inactiveReader?'red':'green'}) `:clipEnabled?'with CLIP ':''}preserves recovery and automatically dispatches both synthetic copies`, async () => {
   const dom = new JSDOM('<div id="root"></div>', { url: 'http://127.0.0.1',pretendToBeVisual:true });
   dom.window.open = () => ({ close() {} } as Window);
   dom.window.confirm = () => true;
@@ -48,7 +47,8 @@ for(const [appearance, role, clipEnabled, manual, inactiveReader, parkedRun, con
   let clipAttempt: checkout.CheckoutReview|undefined;
   let clipResult: checkout.SavedOrder|undefined;
   let clipStarts = 0;
-  let manualPrepared = 0, manualStarted = false;
+  let manualStarted = false;
+  let nextClipAttempt: string | undefined;
   let parked = false, parkedAcknowledged = false;
   for (const [key, value] of Object.entries({ window: dom.window, document: dom.window.document,
     navigator: dom.window.navigator, localStorage: dom.window.localStorage,
@@ -57,10 +57,14 @@ for(const [appearance, role, clipEnabled, manual, inactiveReader, parkedRun, con
       if(url==='/api/backups') return Response.json({ok:true});
       if(url==='/api/payments/clip?reader=1') return Response.json({state:inactiveReader?'terminal_not_active':'active',validForMs:10_000,checkedAt:'2026-12-06T12:25:00Z'});
       if(url.startsWith('/api/payments/clip?')) {
-        if (clipLookupOutage) return Response.json({error:'Tiempo de espera'},{status:503});
         const requested=new URL(url,'http://127.0.0.1').searchParams.get('request');
+        if (nextClipAttempt && requested === nextClipAttempt) {
+          const next = {...clipResultTemplate, id:'fixture-next-card',ticket_number:1236,total:85,pager_number:13};
+          return Response.json({state:'completed',requestId:requested,order:next});
+        }
+        if (clipLookupOutage && clipAttempt?.requestId === requested) return Response.json({error:'Tiempo de espera'},{status:503});
         if (!clipAttempt || requested!==clipAttempt.requestId) return Response.json({notFound:true},{status:404});
-        if (manualPrepared || confirmedFailure) return Response.json({requestId:requested,state:manualStarted?'manual_pending':'failed'});
+        if (manual || confirmedFailure) return Response.json({requestId:requested,state:manualStarted?'manual_pending':'failed',failureReason:inactiveReader?'terminal_not_active':undefined});
         if (!clipApproved) return Response.json({state:'pending',requestId:requested});
         if (!clipResult) {
           const result=await client.rpc('pos_checkout',{p_payload:clipAttempt.payload!});
@@ -71,19 +75,21 @@ for(const [appearance, role, clipEnabled, manual, inactiveReader, parkedRun, con
       if(url==='/api/payments/clip') {
         assert.equal(clipEnabled,true);assert.equal(options.method,'POST');const body=JSON.parse(options.body as string);
         assert.equal(body.payload.payment_method,'tarjeta');
-        clipAttempt={provider:'clip',requestId:body.requestId,payload:body.payload,startedAt:'2026-12-06',total:body.payload.expected_total};
-        if (body.mode === 'manual') {
-          manualPrepared++;
-          return Response.json({requestId:body.requestId,state:'failed'});
-        }
+        assert.equal(body.mode,undefined);
         clipStarts++;
-        if (confirmedFailure) return Response.json({requestId:body.requestId,state:'failed'});
+        if (parked && clipAttempt?.requestId !== body.requestId) {
+          nextClipAttempt=body.requestId;
+          const next = {...clipResultTemplate, id:'fixture-next-card',ticket_number:1236,total:85,pager_number:13};
+          return Response.json({state:'completed',requestId:body.requestId,order:next});
+        }
+        clipAttempt={provider:'clip',requestId:body.requestId,payload:body.payload,startedAt:'2026-12-06',total:body.payload.expected_total};
+        if (manual || confirmedFailure) return Response.json({requestId:body.requestId,state:'failed'});
         return new Response('Timeout',{status:504});
       }
       assert.equal(url, '/api/printing');
       if(options.method==='POST') {
-        const body=JSON.parse(options.body as string);assert.ok(body.orderId==='fixture-order' || (parkedRun && body.orderId==='fixture-cash'));dispatches.push(body.orderId);
-        printJobs=[...printJobs.filter(job=>job.orderId!==body.orderId),...(['customer','barista'] as const).map(audience=>({orderId:body.orderId,ticket:body.orderId==='fixture-cash'?'1235':'1234',audience,queue:audience==='customer'?'POS80 Printer':'Y813BT Sticker',state:'submitted' as const,message:'Enviado a Windows',attempts:1,updatedAt:'2026-10-30'}))];
+        const body=JSON.parse(options.body as string);assert.ok(body.orderId==='fixture-order' || (parkedRun && ['fixture-cash','fixture-next-card'].includes(body.orderId)));dispatches.push(body.orderId);
+        printJobs=[...printJobs.filter(job=>job.orderId!==body.orderId),...(['customer','barista'] as const).map(audience=>({orderId:body.orderId,ticket:body.orderId==='fixture-cash'?'1235':body.orderId==='fixture-next-card'?'1236':'1234',audience,queue:audience==='customer'?'POS80 Printer':'Y813BT Sticker',state:'submitted' as const,message:'Enviado a Windows',attempts:1,updatedAt:'2026-10-30'}))];
       }
       return Response.json({mode:'mock',jobs:options.method==='POST'?printJobs.filter(job=>job.orderId===JSON.parse(options.body as string).orderId):printJobs});
     } })) {
@@ -91,8 +97,13 @@ for(const [appearance, role, clipEnabled, manual, inactiveReader, parkedRun, con
     Object.defineProperty(globalThis, key, { configurable: true, value });
   }
   cart.useCartStore.getState().clearCart();
+  const {createRoot} = await import('react-dom/client');
   let root = createRoot(dom.window.document.getElementById('root')!);
   const fixtureProduct = { id: '00000000-0000-4000-8000-000000000001', name: 'Cappuccino', price: 80, category: 'Bebidas', image_url: null, is_active: true, customizable: false, wizard_steps: [] };
+  const clipResultTemplate = {id:'fixture-order',ticket_number:1234,status:'completed',total:85,customer_name:'Invitado',
+    order_type:'En Local',order_note:'',created_at:'2026-12-06T12:10:00Z',payment_method:'tarjeta',
+    tender_mxn:0,tender_usd:0,exchange_rate:20,change_mxn:0,pager_number:13,
+    items:[{id:'fixture-line',quantity:1,product:fixtureProduct}]};
   const fixtures: Record<string, unknown> = {
     profiles: { full_name: 'Prueba local', role, is_active: true },
     products: [fixtureProduct], extras: [],
@@ -120,15 +131,15 @@ for(const [appearance, role, clipEnabled, manual, inactiveReader, parkedRun, con
       return query;
     },
     rpc: (name: string, args: { p_payload: checkout.CheckoutPayload }) => {
-      if (name==='pos_clip_manual_handoff' || name==='pos_clip_record_manual') {
+      if (name==='pos_clip_manual_handoff' || name==='pos_clip_record_manual_receipt') {
         assert.equal((args as unknown as {p_request:string}).p_request,clipAttempt?.requestId);
-        assert.equal(manualPrepared,confirmedFailure ? 0 : 1);
         if (name==='pos_clip_manual_handoff') {
           assert.equal(manualStarted,false);
           manualStarted=true;
           return Promise.resolve({error:null,data:true});
         }
         assert.equal(manualStarted,true);
+        assert.equal((args as unknown as {p_receipt:string}).p_receipt,'CLIP-1234');
         args = {p_payload:clipAttempt!.payload!};
         name = 'pos_checkout';
       }
@@ -320,22 +331,29 @@ for(const [appearance, role, clipEnabled, manual, inactiveReader, parkedRun, con
     if (clipEnabled) {
       assert.match(screen.querySelector('.workspace-order .caja-clip-indicator')?.textContent ?? '', inactiveReader ? /Clip Total 3.*Cobro manual/ : /Clip Total 3.*Lista para cobrar/);
       assert.equal(screen.querySelector('dialog[aria-label="Cobrar"] .caja-clip-indicator'),null);
-      assert.equal(button('Tarjeta').disabled,inactiveReader);
-      assert.equal(button('Cobrar en Clip').disabled,false);
+      assert.equal(button('Tarjeta').disabled,false);
+      assert.doesNotMatch(checkoutDialog?.textContent ?? '',/Cobrar en Clip/);
     }
-    await click(button(manual ? 'Cobrar en Clip' : 'Tarjeta'));
+    await click(button('Tarjeta'));
     if (manual || confirmedFailure) {
-      assert.equal(clipStarts,confirmedFailure ? 1 : 0);
-      assert.equal(manualPrepared,confirmedFailure ? 0 : 1);
+      assert.equal(clipStarts,1);
+      await click(button('Cobrar en Clip'));
       assert.equal(submitted,undefined);
       assert.match(checkoutDialog?.textContent ?? '',/Abre la app Clip/);
-      await click(button('Pago aprobado por terminal'));
-      assert.equal(clipStarts,confirmedFailure ? 1 : 0);
-      assert.equal(screen.querySelector('dialog[aria-label="Venta guardada"]'),checkoutDialog);
+      const receipt = checkoutDialog!.querySelector<HTMLInputElement>('.caja-clip-receipt input')!;
+      assert.ok(button('Guardar pago con tarjeta').disabled);
+      await act(async()=>{
+        Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype,'value')!.set!.call(receipt,'CLIP-1234');
+        receipt.dispatchEvent(new dom.window.Event('input',{bubbles:true}));
+      });
+      assert.equal(button('Guardar pago con tarjeta').disabled,false,'typing the receipt enables save');
+      await click(button('Guardar pago con tarjeta'));
+      assert.equal(clipStarts,1);
+      assert.ok(screen.querySelector('dialog[aria-label="Venta guardada"]')===checkoutDialog, checkoutDialog?.textContent ?? 'checkout dialog should advance in place');
     } else if(clipEnabled) {
       assert.ok(checkoutDialog);
-      assert.equal(screen.querySelector('dialog[aria-label="Pago con tarjeta"]'),checkoutDialog);
-      assert.equal(dom.window.document.activeElement,checkoutDialog.querySelector('h2'));
+      assert.ok(screen.querySelector('dialog[aria-label="Pago con tarjeta"]')===checkoutDialog, 'checkout dialog should advance in place');
+      assert.ok(dom.window.document.activeElement===checkoutDialog.querySelector('h2'), 'payment title should receive focus');
       const escape = new dom.window.Event('cancel',{cancelable:true});
       assert.equal(checkoutDialog.dispatchEvent(escape),false);
       assert.ok(checkoutDialog.open);
@@ -345,21 +363,22 @@ for(const [appearance, role, clipEnabled, manual, inactiveReader, parkedRun, con
       const reconnect=()=>act(async()=>{dom.window.dispatchEvent(new dom.window.Event('online'));});
       clipLookupOutage=true;
       await reconnect();
-      assert.match(checkoutDialog.textContent!,/Pago pendiente/);
-      assert.doesNotMatch(checkoutDialog.textContent!,/Pago aprobado por terminal/);
+      assert.match(checkoutDialog.textContent!,/Estamos comprobando el pago/);
+      assert.doesNotMatch(checkoutDialog.textContent!,/Guardar pago con tarjeta/);
       assert.doesNotMatch(checkoutDialog.textContent!,/Cobrar en Clip/);
       if (parkedRun) {
         await click(button('Guardar y seguir'));
         assert.ok(parked);
         assert.equal(dom.window.localStorage.getItem('mi_cafe_checkout_review:fixture-user'),null);
         assert.equal(cart.useCartStore.getState().items.length,0);
-        assert.match(screen.textContent!,/Por ahora, cobra en efectivo/);
+        assert.match(screen.textContent!,/1 pago por confirmar/);
+        assert.equal(screen.querySelector('.caja-clip-indicator')?.getAttribute('data-state'),'ready');
         await click(button('Cappuccino, $85.00'));
         assert.equal(cart.useCartStore.getState().items.length,1);
         await click(button('Control de entrega: Elegir control'));
         await click(button('Control 12'));
         await click(button('Cobrar'));
-        assert.equal(button('Tarjeta').disabled,true);
+        assert.equal(button('Tarjeta').disabled,false);
         assert.equal(button('Efectivo').disabled,false);
         assert.doesNotMatch(screen.querySelector('dialog[aria-label="Cobrar"]')!.textContent!,/Cobrar en Clip/);
         await click(button('Importe exacto'));
@@ -371,16 +390,19 @@ for(const [appearance, role, clipEnabled, manual, inactiveReader, parkedRun, con
         await click(button('Cappuccino, $85.00'));
         await click(button('Control de entrega: Elegir control'));
         await click(button('Control 13'));
+        await click(button('Cobrar'));
+        await click(button('Tarjeta'));
+        assert.match(screen.querySelector('dialog[aria-label="Venta guardada"]')?.textContent??'',/1236/);
+        assert.equal(parkedAcknowledged,false);
+        assert.ok(nextClipAttempt && nextClipAttempt !== clipAttempt?.requestId);
         clipLookupOutage=false;
         foregroundBusy=true;
         clipApproved=true;
         await reconnect();
         assert.equal(parkedAcknowledged,true);
-        assert.deepEqual(dispatches,['fixture-cash','fixture-order']);
-        assert.equal(screen.querySelector('dialog[aria-label="Venta guardada"]'),null);
-        assert.equal(cart.useCartStore.getState().items.length,1);
-        assert.equal(cart.useCartStore.getState().pagerNumber,13);
-        assert.equal(clipStarts,1);
+        assert.deepEqual(dispatches,['fixture-cash','fixture-next-card','fixture-order']);
+        assert.match(screen.querySelector('dialog[aria-label="Venta guardada"]')?.textContent??'',/1236/);
+        assert.equal(clipStarts,2);
         return;
       }
       clipLookupOutage=false;
@@ -388,7 +410,7 @@ for(const [appearance, role, clipEnabled, manual, inactiveReader, parkedRun, con
       assert.match(checkoutDialog.textContent!,/Esperando a PinPad/);
       clipApproved=true;
       await reconnect();
-      assert.equal(screen.querySelector('dialog[aria-label="Venta guardada"]'),checkoutDialog);
+      assert.ok(screen.querySelector('dialog[aria-label="Venta guardada"]')===checkoutDialog, 'checkout dialog should advance in place');
       assert.equal(clipStarts,1);
     }
     if(appearance!=='owner'&&!clipEnabled){assert.equal(button('Confirmar pago').disabled,true);await click(screen.querySelector(appearance==='workspace'?'.workspace-card-confirm input':'.prototype-card-confirm input')!);}

@@ -1,5 +1,7 @@
 'use client';
 import InventoryReturn from '../inventario/InventoryReturn';
+import ClipRecovery from '../clip/ClipRecovery';
+import { posProfile } from '@/lib/pos-profile';
 
 import { type Sale, errorMessage } from '@/lib/pos-types';
 import Link from 'next/link';
@@ -88,6 +90,7 @@ export default function VentasPage() {
   return (
     <div className="workspace-sales">
       <header><div className="workspace-admin-heading-row"><h1>Ventas</h1><Link className="workspace-admin-text-action" href="/tv" target="_blank" rel="noopener noreferrer">Abrir pantalla de ventas</Link></div><div className="workspace-sales-filters"><div className="workspace-sales-search"><input type="search" aria-label="Buscar ticket o producto" placeholder="Buscar ticket o producto" maxLength={100} value={searchTerm} onChange={event => changeSearch(event.target.value)} /><button type="button" aria-label="Teclado de búsqueda" aria-pressed={isKeyboardOpen} onClick={() => setIsKeyboardOpen(!isKeyboardOpen)}><Keyboard size={22}/></button></div><ReportFilters query={query} onChange={setQuery}/></div></header>
+      {posProfile.id !== 'smoothies' && <ClipRecovery inSales onResolved={fetchOrders}/>}
       {loading || searchPending ? <p role="status">Cargando ventas…</p> : loadError ? <LoadFailure message={loadError} retry={fetchOrders} /> : report && <>
         <div className="workspace-sales-total"><span>Ventas pagadas <strong>{reportMoney(report.summary.sales)}</strong></span><span>{report.summary.completed} tickets · {reportPeriod(query, report.day)}</span></div>
         <div className="workspace-sales-list" aria-label="Tickets">{filteredOrders.map(order => <button type="button" key={order.id} onClick={() => setSelectedOrder(order)}>

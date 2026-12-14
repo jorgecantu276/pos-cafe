@@ -21,8 +21,8 @@ function harness({authenticated=true,admin=false,confirmedState='canceled'}={}) 
   const imports:Record<string,unknown>={
     '@supabase/supabase-js':{createClient:()=>{privileged++;return{};}},'@/lib/supabase-server':{serverSupabase:async()=>caller},
     '@/lib/clip-server':{...server,ClipGateway:gateway,clipStaff:async()=>{if(!authenticated)throw new AccessError('Inicia sesión.',401);return{id:'cashier',admin};},
-      clipRpc:async(client:unknown,name:string)=>{assert.equal(client,caller);if(name==='pos_clip_prepare')prepared++;else if(name==='pos_clip_prepare_manual')preparedManual++;else if(name==='pos_clip_resolve_no_capture'){resolutions++;return true;}else assert.equal(name,'pos_clip_pending');return[];}},
-    '@/lib/clip-config':{clipSettings:()=>({enabled:true})},'@/lib/user-management':{AccessError},
+      clipRpc:async(client:unknown,name:string)=>{assert.equal(client,caller);if(name==='pos_clip_prepare')prepared++;else if(name==='pos_clip_prepare_manual')preparedManual++;else if(name==='pos_clip_resolve_no_capture'||name==='pos_clip_ack_shift_adjustment'||name==='pos_clip_manager_handoff'){resolutions++;return true;}else assert.ok(['pos_clip_pending_page','pos_clip_manager_prints','pos_clip_shift_adjustments'].includes(name));return[];}},
+    '@/lib/clip-reconcile-worker':{clipReconcileHealth:()=>null},'@/lib/clip-config':{clipSettings:()=>({enabled:true})},'@/lib/user-management':{AccessError},
   };
   const compiled=ts.transpileModule(readFileSync(new URL('../app/api/payments/clip/route.ts',import.meta.url),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2020,module:ts.ModuleKind.CommonJS,esModuleInterop:true}}).outputText;
   const exports={} as {GET:(request:Request)=>Promise<Response>;POST:(request:Request)=>Promise<Response>};
@@ -31,6 +31,19 @@ function harness({authenticated=true,admin=false,confirmedState='canceled'}={}) 
 }
 const id='00000000-0000-4000-8000-000000000001';
 const post=(body:unknown,origin='http://localhost')=>new Request('http://localhost/api/payments/clip',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify(body)});
+test('only an administrator can view past-shift Clip adjustments without sending a payment',async()=>{
+  const request=new Request('http://localhost/api/payments/clip?shift_adjustments=1');
+  const cashier=harness();assert.equal((await cashier.route.GET(request)).status,403);
+  const owner=harness({admin:true});const response=await owner.route.GET(request);
+  assert.equal(response.status,200);assert.deepEqual(await response.json(),{adjustments:[]});
+  assert.deepEqual([owner.privileged,owner.started,owner.prepared],[0,0,0]);
+});
+test('only an administrator can acknowledge an adjustment without creating a payment',async()=>{
+  const request={action:'ack_shift_adjustment',requestId:id};
+  const cashier=harness();assert.equal((await cashier.route.POST(post(request))).status,403);
+  const owner=harness({admin:true});assert.equal((await owner.route.POST(post(request))).status,200);
+  assert.deepEqual([owner.resolutions,owner.privileged,owner.started,owner.prepared],[1,0,0,0]);
+});
 test('reader status is staff-only, uncached and cannot create a payment',async()=>{
   const request = new Request('http://localhost/api/payments/clip?reader=1');
   const denied = harness({authenticated:false});
@@ -95,4 +108,15 @@ test('only the owner can register a Clip support confirmation without reaching t
   assert.equal((await owner.route.POST(post(body,'https://other.invalid'))).status,403);
   assert.equal((await owner.route.POST(post(body))).status,200);
   assert.deepEqual([cashier.resolutions,owner.resolutions,owner.privileged,owner.started,owner.lookups],[0,1,0,0,0]);
+});
+
+
+test('manager continuity requires an admin and explicit confirmation, with no provider request',async()=>{
+  const body={action:'manager_handoff',requestId:id,resolution:'defer_terminal',generation:2,confirmed:true,note:'Terminal verificada'};
+  const cashier=harness();
+  assert.equal((await cashier.route.POST(post(body))).status,403);
+  const manager=harness({admin:true});
+  assert.equal((await manager.route.POST(post({...body,confirmed:false}))).status,400);
+  assert.equal((await manager.route.POST(post(body))).status,200);
+  assert.deepEqual([manager.resolutions,manager.privileged,manager.started],[1,0,0]);
 });
