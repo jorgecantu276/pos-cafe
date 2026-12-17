@@ -25,7 +25,7 @@ export async function managerContinuityCases(db,ids) {
     const preview=await rpc('pos_shift_summary',register);
     return rpc('pos_manager_close_drawer',randomUUID(),{register,counted,count_confirmed:true,reason:'Responsable verificó el efectivo y el pago anterior',preview});
   };
-  for(const scenario of ['manual','manual_late','manual_open','manual_no_charge','cash_returned','cash_received','unknown','refund','chip_reversal','prepared']) {
+  for(const scenario of ['manual','manual_late','manual_open','manual_no_charge','cash_returned','cash_received','unknown','refund','chip_reversal','parked_conflict','prepared']) {
     await db.query('begin');
     try {
       const product=randomUUID(),request=randomUUID(),provider='pinpad-'+randomUUID(),tx=randomUUID();
@@ -48,7 +48,7 @@ export async function managerContinuityCases(db,ids) {
         if(scenario!=='prepared') {
           await role('service_role');
           eq((await rpc('pos_clip_claim',request,ids.cashier,'TESTSERIAL')).claimed,true);
-          if(scenario==='refund'||scenario==='chip_reversal') await rpc('pos_clip_attach',request,ids.cashier,provider);
+          if(['refund','chip_reversal','parked_conflict'].includes(scenario)) await rpc('pos_clip_attach',request,ids.cashier,provider);
         }
       }
       await role('authenticated');
@@ -63,7 +63,7 @@ export async function managerContinuityCases(db,ids) {
         await db.query("update cafe_private.clip_payments set dispatch_claimed_at=clock_timestamp()-interval '3 minutes' where request_id=$1",[request]);
         await role('authenticated',ids.admin);
         eq(await takeover(request,'defer_terminal','Confirmada sin interacción ni solicitud pendiente'),true);
-      } else if(scenario==='refund'||scenario==='chip_reversal') {
+      } else if(['refund','chip_reversal','parked_conflict'].includes(scenario)) {
         await role('service_role');
         const syntheticDb={rpc:async(name,args={})=>{
           try {
@@ -78,12 +78,59 @@ export async function managerContinuityCases(db,ids) {
         const chipTransaction={...refunded,device:null,metadata:{pinpad_request_id:provider},status_detail:{code:'RE-REF02'},
           refunds:[{type:'total',status:'refunded',amount,reversal_initiator:'CD'}],payment_method:{card:{loyalty:{apply:'not_allowed'}}}};
         let transaction=scenario==='chip_reversal'?chipTransaction:refunded;
+        let oldStatus='PENDING',metadataMatches=false,posts=0,nextReference='',nextApproved=false;
+        const nextProvider='pinpad-'+randomUUID();
         const gateway=new ClipGateway(syntheticDb,{enabled:true,tokenReady:true,token:'SYNTHETIC',serial:'TESTSERIAL',webhook:'https://test.invalid'},
           async(_url,init)=>{
+            const url=new URL(String(_url));
+            if(url.pathname.endsWith('/devices/status')) return Response.json([{serial_number:'TESTSERIAL',status:'active'}]);
+            if(init?.method==='POST'){
+              posts++;
+              nextReference=JSON.parse(init.body).reference;
+              assert.notEqual(nextReference,'pos-'+request);
+              return Response.json({pinpad_request_id:nextProvider});
+            }
             assert.equal(init?.method,'GET');
+            if(scenario==='parked_conflict'){
+              if(url.searchParams.get('pinpadRequestId')===nextProvider){
+                return Response.json({pinpad_request_id:nextProvider,reference:nextReference,amount,
+                  amount_paid:nextApproved?amount:0,serial_number_pos:'TESTSERIAL',status:nextApproved?'COMPLETED':'PENDING',
+                  ...(nextApproved?{detail:{pages:{total:1,total_results:1},results:[{...refunded,
+                    transaction_id:randomUUID(),status:'approved',amount_refunded:0}]}}:{})});
+              }
+              eq(url.searchParams.get('pinpadRequestId'),provider);
+              return Response.json({...chipPinpad,status:oldStatus,
+                detail:{pages:{total:1,total_results:1},results:[{...refunded,status:'rejected',amount_refunded:0,device:null,
+                  metadata:{pinpad_request_id:metadataMatches?provider:nextProvider}}]}});
+            }
             return Response.json({...(scenario==='chip_reversal'?chipPinpad:pinpad),
               detail:{pages:{total:1,total_results:1},results:[transaction]}});
           });
+        if (scenario==='parked_conflict') {
+          await role('authenticated',ids.cashier);
+          eq(await rpc('pos_clip_park',request),true);
+          const attempts=Array.from({length:3},()=>randomUUID());
+          for(const [index,next] of attempts.entries()){
+            await role('authenticated',ids.cashier);
+            await rpc('pos_clip_prepare',next,{...payload,pager_number:2});
+            await role('service_role');
+            oldStatus=index===0?'PENDING':'REJECTED';
+            metadataMatches=index===2;
+            const result=await gateway.start(next,ids.cashier);
+            if(index<2){eq(result.failureReason,'terminal_busy');eq(posts,0);}
+            else {eq(result.state,'pending');eq(posts,1);}
+          }
+          const previous=await rpc('pos_clip_get',request,ids.cashier);
+          eq(previous.result,null);
+          assert.ok(previous.reader_released_at);checks++;
+          await gateway.start(attempts[2],ids.cashier);
+          eq(posts,1);
+          nextApproved=true;
+          eq((await gateway.status(attempts[2],ids.cashier)).state,'completed');
+          eq((await db.query('select count(*)::int n from public.orders where request_id=$1',[request])).rows[0].n,0);
+          eq((await db.query('select count(*)::int n from public.orders where request_id=$1',[attempts[2]])).rows[0].n,1);
+          continue;
+        }
         if (scenario==='chip_reversal') {
           for(const difference of [{metadata:{pinpad_request_id:'pinpad-other-test'}},{amount_refunded:amount-0.01},
             {refunds:[]},{device:{id:'OTHER'}},{status_detail:{code:'OTHER'}}]) {

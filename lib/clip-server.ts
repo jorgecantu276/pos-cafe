@@ -156,8 +156,26 @@ export class ClipGateway {
         preferences:{ is_tip_enabled:false,is_msi_enabled:false,is_mci_enabled:false,is_dcc_enabled:false,
           is_retry_enabled:false,is_split_payment_enabled:false,is_auto_print_receipt_enabled:false,is_share_enabled:false },
       };
-      const sendBefore = Date.now() + reader.validForMs;
-      const claim = await clipRpc(this.db, 'pos_clip_claim', { ...this.args(p), p_terminal:this.config.serial });
+      let sendBefore = Date.now() + reader.validForMs;
+      const claimArgs = { ...this.args(p), p_terminal:this.config.serial };
+      let claim = await clipRpc(this.db, 'pos_clip_claim', claimArgs);
+      if (claim?.reason === 'terminal_busy' && typeof claim.parkedRequestId === 'string'
+        && uuid.test(claim.parkedRequestId) && claim.parkedRequestId !== request) {
+        // Resolve an old reservation on demand, even while the worker is backing off.
+        // This lookup never sends a charge. The database still arbitrates the next claim.
+        try { await withDeadline(() => this.status(claim.parkedRequestId, null), {timeoutMs:3_000}); }
+        catch { /* If the old attempt remains unresolved its reservation still applies. */ }
+        const freshReader = await this.terminalReadiness();
+        if (freshReader.state === 'active') {
+          sendBefore = Date.now() + freshReader.validForMs;
+          claim = await clipRpc(this.db, 'pos_clip_claim', claimArgs);
+        } else {
+          await clipRpc(this.db, 'pos_clip_fail_prepared', {
+            ...this.args(p), p_reason:freshReader.state === 'terminal_not_active' ? freshReader.state : 'terminal_status_unavailable',
+          });
+          return this.status(request, actor);
+        }
+      }
       if (claim?.claimed === false && claim.reason === 'terminal_busy') {
         await clipRpc(this.db, 'pos_clip_fail_prepared', {...this.args(p),p_reason:'terminal_busy'});
         return this.status(request,actor);
@@ -407,7 +425,15 @@ export class ClipGateway {
         const resultSerials = Array.isArray(results) ? results.map(row => (row?.device as {id?:unknown}|undefined)?.id) : [];
         const serialVerified = data.serial_number_pos === p.terminal_serial
           || (data.serial_number_pos == null && resultSerials.length > 0 && resultSerials.every(serial => serial === p.terminal_serial));
-        if (p.parked_at && !p.reader_released_at && finalStatus && serialVerified) {
+        // Some authenticated final responses omit the reader serial and device.
+        // A complete detail linked to the stored PinPad request can release its
+        // reservation while the financial outcome remains under review.
+        const linkedDetail = data.serial_number_pos == null && p.provider_id === id
+          && detail?.pages?.total === 1 && results && results.length > 0
+          && detail.pages.total_results === results.length
+          && results.every((row,index) => (row?.metadata as {pinpad_request_id?:unknown}|undefined)?.pinpad_request_id === id
+            && (resultSerials[index] === p.terminal_serial || row.device == null));
+        if (p.parked_at && !p.reader_released_at && finalStatus && (serialVerified || linkedDetail)) {
             if (!p.provider_id) {
               await clipRpc(this.db,'pos_clip_attach',{...this.args(p),p_provider:id});
               p = await this.read(request,actor);
