@@ -234,19 +234,35 @@ export class ClipGateway {
         const tx=results[0], expected=clipCents(p.quote.total);
         const device=(tx.device as {id?:unknown}|undefined)?.id;
         const loyalty=(tx.payment_method as {card?:{loyalty?:{apply?:unknown;amount?:unknown;spent_points?:unknown}}}|undefined)?.card?.loyalty;
-        if (expected>0 && device===p.terminal_serial && tx.currency==='MXN'
+        const declaredRefund = device===p.terminal_serial
           && ['COMPLETED','APPROVED','REFUNDED'].includes(String(data.status))
           && ['approved','refunded'].includes(String(tx.status))
-          && [data.amount_paid,tx.paid_amount].every(value=>clipCents(value)===expected)
+          && clipCents(data.amount_paid)===expected;
+        // Clip reports a chip reversal with a zero net payment at the PinPad
+        // level. Its transaction can omit the device, but must bind to this
+        // exact PinPad request and include the completed reversal.
+        const refund = Array.isArray(tx.refunds) && tx.refunds.length===1 ? tx.refunds[0] : null;
+        const chipReversal = data.status==='REJECTED' && tx.status==='refunded'
+          && (tx.status_detail as {code?:unknown}|undefined)?.code==='RE-REF02'
+          && (tx.metadata as {pinpad_request_id?:unknown}|undefined)?.pinpad_request_id===id
+          && (tx.device==null || device===p.terminal_serial)
+          && (data.is_split_payment_enabled==null || data.is_split_payment_enabled===false)
+          && (data.is_retry_enabled==null || data.is_retry_enabled===false)
+          && clipCents(data.amount_paid)===0
+          && refund?.type==='total' && refund.status==='refunded' && refund.reversal_initiator==='CD'
+          && clipCents(refund.amount)===expected;
+        if (expected>0 && p.terminal_serial && tx.currency==='MXN'
+          && (declaredRefund || chipReversal) && clipCents(tx.paid_amount)===expected
           && [data.paid_amount,data.captured_amount,data.amount_captured,tx.amount_paid,tx.captured_amount,tx.amount_captured]
             .every(value=>value==null || clipCents(value)===expected)
           && (data.tip_amount==null || clipCents(data.tip_amount)===0)
-          && (loyalty==null || ((loyalty.apply==='false'||loyalty.apply===false)
+          && (loyalty==null || ((loyalty.apply==='false'||loyalty.apply===false||(chipReversal&&loyalty.apply==='not_allowed'))
             && (loyalty.amount==null || clipCents(loyalty.amount)===0) && (loyalty.spent_points==null || loyalty.spent_points===0)))
           && uuid.test(String(tx.transaction_id)) && clipCents(tx.amount)===expected
           && clipCents(tx.amount_refunded)===expected && clipCents(tx.tip_amount)===0
           && (data.amount_refunded==null || clipCents(data.amount_refunded)===expected)) {
-          return {reference:data.reference,device,currency:tx.currency,transaction:tx.transaction_id,refunded_cents:expected};
+          return {reference:data.reference,device:p.terminal_serial,currency:tx.currency,transaction:tx.transaction_id,refunded_cents:expected,
+            ...(chipReversal ? {provider_reversal_code:'RE-REF02'} : {})};
         }
       }
       return null;

@@ -25,14 +25,15 @@ export async function managerContinuityCases(db,ids) {
     const preview=await rpc('pos_shift_summary',register);
     return rpc('pos_manager_close_drawer',randomUUID(),{register,counted,count_confirmed:true,reason:'Responsable verificó el efectivo y el pago anterior',preview});
   };
-  for(const scenario of ['manual','manual_late','manual_open','manual_no_charge','cash_returned','cash_received','unknown','refund','prepared']) {
+  for(const scenario of ['manual','manual_late','manual_open','manual_no_charge','cash_returned','cash_received','unknown','refund','chip_reversal','prepared']) {
     await db.query('begin');
     try {
       const product=randomUUID(),request=randomUUID(),provider='pinpad-'+randomUUID(),tx=randomUUID();
-      await db.query("insert into public.products(id,name,price,category,is_active,customizable,wizard_steps) values($1,'Continuidad',50,'Bebidas',true,false,'{}')",[product]);
+      const amount=scenario==='chip_reversal'?95:50;
+      await db.query("insert into public.products(id,name,price,category,is_active,customizable,wizard_steps) values($1,'Continuidad',$2,'Bebidas',true,false,'{}')",[product,amount]);
       await role('authenticated');
       const first=await rpc('pos_open_shift',randomUUID(),100,20);
-      const payload={register_id:first.id,items:[{product_id:product,quantity:1,extra_ids:[],note:''}],expected_total:50,payment_method:'tarjeta',
+      const payload={register_id:first.id,items:[{product_id:product,quantity:1,extra_ids:[],note:''}],expected_total:amount,payment_method:'tarjeta',
         tender_mxn:0,tender_usd:0,customer_id:null,order_type:'En Local',order_note:'',pager_number:1};
       const manual=scenario.startsWith('manual'),cash=scenario.startsWith('cash');
       if(manual||cash) {
@@ -47,7 +48,7 @@ export async function managerContinuityCases(db,ids) {
         if(scenario!=='prepared') {
           await role('service_role');
           eq((await rpc('pos_clip_claim',request,ids.cashier,'TESTSERIAL')).claimed,true);
-          if(scenario==='refund') await rpc('pos_clip_attach',request,ids.cashier,provider);
+          if(scenario==='refund'||scenario==='chip_reversal') await rpc('pos_clip_attach',request,ids.cashier,provider);
         }
       }
       await role('authenticated');
@@ -62,7 +63,7 @@ export async function managerContinuityCases(db,ids) {
         await db.query("update cafe_private.clip_payments set dispatch_claimed_at=clock_timestamp()-interval '3 minutes' where request_id=$1",[request]);
         await role('authenticated',ids.admin);
         eq(await takeover(request,'defer_terminal','Confirmada sin interacción ni solicitud pendiente'),true);
-      } else if(scenario==='refund') {
+      } else if(scenario==='refund'||scenario==='chip_reversal') {
         await role('service_role');
         const syntheticDb={rpc:async(name,args={})=>{
           try {
@@ -71,13 +72,34 @@ export async function managerContinuityCases(db,ids) {
             return {data:(await db.query(sql,entries.map(([,value])=>value))).rows[0].value,error:null};
           } catch(error) {return {data:null,error};}
         }};
+        const refunded={transaction_id:tx,status:'refunded',currency:'MXN',amount,paid_amount:amount,tip_amount:0,amount_refunded:amount,device:{id:'TESTSERIAL'}};
+        const pinpad={pinpad_request_id:provider,reference:'pos-'+request,amount:'50',amount_paid:'50',amount_refunded:'50',status:'REFUNDED',serial_number_pos:'TESTSERIAL'};
+        const chipPinpad={pinpad_request_id:provider,reference:'pos-'+request,amount:amount.toFixed(2),amount_paid:'0.00',status:'REJECTED'};
+        const chipTransaction={...refunded,device:null,metadata:{pinpad_request_id:provider},status_detail:{code:'RE-REF02'},
+          refunds:[{type:'total',status:'refunded',amount,reversal_initiator:'CD'}],payment_method:{card:{loyalty:{apply:'not_allowed'}}}};
+        let transaction=scenario==='chip_reversal'?chipTransaction:refunded;
         const gateway=new ClipGateway(syntheticDb,{enabled:true,tokenReady:true,token:'SYNTHETIC',serial:'TESTSERIAL',webhook:'https://test.invalid'},
           async(_url,init)=>{
             assert.equal(init?.method,'GET');
-            return Response.json({pinpad_request_id:provider,reference:'pos-'+request,serial_number_pos:'TESTSERIAL',amount:'50',amount_paid:'50',amount_refunded:'50',status:'REFUNDED',
-              detail:{pages:{total:1,total_results:1},results:[{transaction_id:tx,status:'refunded',currency:'MXN',amount:50,paid_amount:50,tip_amount:0,amount_refunded:50,device:{id:'TESTSERIAL'}}]}});
+            return Response.json({...(scenario==='chip_reversal'?chipPinpad:pinpad),
+              detail:{pages:{total:1,total_results:1},results:[transaction]}});
           });
+        if (scenario==='chip_reversal') {
+          for(const difference of [{metadata:{pinpad_request_id:'pinpad-other-test'}},{amount_refunded:amount-0.01},
+            {refunds:[]},{device:{id:'OTHER'}},{status_detail:{code:'OTHER'}}]) {
+            transaction={...chipTransaction,...difference};
+            const result=await gateway.status(request,ids.cashier);
+            assert.notEqual(result.state,'retired');checks++;
+          }
+          transaction=chipTransaction;
+        }
         eq((await gateway.status(request,ids.cashier)).state,'retired');
+        if (scenario==='chip_reversal') {
+          const settled=await rpc('pos_clip_get',request,ids.cashier);
+          eq(settled.evidence.provider_payment_seen,true);
+          eq(settled.evidence.verified_refund.provider_reversal_code,'RE-REF02');
+          eq((await gateway.status(request,ids.cashier)).state,'retired');
+        }
       } else if(cash) {
         const generation=(await rpc('pos_clip_pending_page',0,request))[0].manager_generation;
         eq(await takeover(request,'cash_received','Una revisión anterior no puede registrar efectivo',generation-1),false);
@@ -123,7 +145,7 @@ export async function managerContinuityCases(db,ids) {
       eq((await rpc('pos_clip_claim',next,ids.barista,'TESTSERIAL')).claimed,true);
       await rpc('pos_clip_attach',next,ids.barista,nextProvider);
       const receipt=await rpc('pos_clip_settle_checked',next,ids.barista,nextProvider,'completed',{
-        reference:'pos-'+next,device:'TESTSERIAL',amount_cents:5000,paid_cents:5000,tip_cents:0,
+        reference:'pos-'+next,device:'TESTSERIAL',amount_cents:amount*100,paid_cents:amount*100,tip_cents:0,
         currency:'MXN',status:'COMPLETED',transaction:randomUUID(),webhook_revision:0
       });
       assert.ok(receipt.id);checks++;
