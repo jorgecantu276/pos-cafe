@@ -100,10 +100,11 @@ export async function managerContinuityCases(db,ids) {
               }
               eq(url.searchParams.get('pinpadRequestId'),provider);
               return Response.json({...chipPinpad,status:oldStatus,
+                ...(oldStatus==='REJECTED'?{error:{code:'RE-ISS02'}}:{}),
                 detail:{pages:{total:1,total_results:1},results:[{...refunded,status:'rejected',amount_refunded:0,device:null,
                   metadata:{pinpad_request_id:metadataMatches?provider:nextProvider}}]}});
             }
-            return Response.json({...(scenario==='chip_reversal'?chipPinpad:pinpad),
+            return Response.json({...(scenario==='chip_reversal'?{...chipPinpad,error:{code:'PM-CHIP-VALIDATION'}}:pinpad),
               detail:{pages:{total:1,total_results:1},results:[transaction]}});
           });
         if (scenario==='parked_conflict') {
