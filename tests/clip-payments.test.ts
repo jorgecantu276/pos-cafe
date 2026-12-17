@@ -198,11 +198,14 @@ test('a lost provider creation acknowledgment never resends; a late verified cal
   assert.equal(h.checks,1);
 });
 test('an approved PinPad payment with tip only in the verified transaction settles once',async()=>{
-  const h=harness({change:{status:'APPROVED',tip_amount:undefined}});
+  const h=harness({total:35,change:{status:'APPROVED',amount:'35.00',amount_paid:'35.00',tip_amount:undefined,
+    detail:{pages:{total:1,total_results:1},results:[{transaction_id:randomUUID(),status:'approved',
+      currency:'MXN',amount:35,paid_amount:35,tip_amount:0,amount_refunded:0,device:{id:config.serial}}]}}});
   assert.equal((await h.gateway.start(request,actor)).state,'completed');
   assert.equal((await h.gateway.status(request,actor)).state,'completed');
   assert.equal(h.posts,1);
   assert.equal(h.settlements,1);
+  assert.equal((h.settlementEvidence as Record<string,unknown>).paid_cents,3500);
 });
 test('an approved payment combines the verified card and loyalty amounts exactly once',async()=>{
   const detail={pages:{total:1,total_results:1},results:[{transaction_id:randomUUID(),status:'approved',currency:'MXN',amount:225,paid_amount:211.21,tip_amount:0,amount_refunded:0,device:{id:'TESTSERIAL'},payment_method:{card:{loyalty:{apply:'true',spent_points:100,amount:13.79}}}}]};

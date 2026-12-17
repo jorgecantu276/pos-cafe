@@ -6,11 +6,12 @@ import { ClipGateway } from '../lib/clip-server';
 
 const config = { enabled: false, tokenReady: true, token: 'SYNTHETIC_TEST_TOKEN', serial: 'TESTSERIAL', webhook: 'https://test.invalid/hook' };
 
-function cancellation(change: Record<string, unknown> = {}, attached = true, responseStatus = 200) {
+function cancellation(change: Record<string, unknown> = {}, attached = true, responseStatus = 200, total = 50) {
   const request = randomUUID(), actor = randomUUID(), provider = `pinpad-${randomUUID()}`;
   const payment = { request_id: request, actor_id: actor, state: attached ? 'pending' : 'dispatching',
     terminal_serial: config.serial, provider_id: attached ? provider : null, webhook_key: randomUUID(),
-    quote: { total: 50 }, hints: [provider], result: null, evidence: null as unknown };
+    quote: { total }, hints: [provider], result: null, evidence: null as unknown,
+    parked_at:null as string|null,reader_released_at:null as string|null };
   const settlements: Record<string, unknown>[] = [];
   let posts = 0;
   const db = { rpc: async (name: string, args: Record<string, unknown>) => {
@@ -20,6 +21,10 @@ function cancellation(change: Record<string, unknown> = {}, attached = true, res
     if (name === 'pos_clip_get') return { data: structuredClone(payment), error: null };
     assert.equal(args.p_provider, provider);
     if (name === 'pos_clip_attach') { payment.provider_id = provider; payment.state = 'pending'; }
+    else if (name === 'pos_clip_release_reader') {
+      assert.equal(args.p_serial,config.serial);
+      payment.reader_released_at=new Date().toISOString();
+    }
     else if (name === 'pos_clip_settle_checked') {
       settlements.push(args);
       assert.equal(args.p_outcome, 'failed');
@@ -33,7 +38,7 @@ function cancellation(change: Record<string, unknown> = {}, attached = true, res
     assert.equal(String(url), `https://api.payclip.io/f2f/pinpad/v1/payment?pinpadRequestId=${provider}`);
     assert.equal(new Headers(init?.headers).get('Authorization'), `Basic ${config.token}`);
     assert.equal(init?.cache, 'no-store');
-    return Response.json({ pinpad_request_id: provider, reference: `pos-${request}`, amount: '50.00', status: 'CANCELED',
+    return Response.json({ pinpad_request_id: provider, reference: `pos-${request}`, amount: total.toFixed(2), status: 'CANCELED',
       detail: { pages: { total: 0, total_results: 0 }, results: [] }, ...change }, { status: responseStatus });
   };
   return { request, actor, provider, payment, settlements, get posts() { return posts; },
@@ -69,6 +74,29 @@ test('a sparse Clip cancellation requires an explicit confirmation that the card
   assert.equal(h.posts, 0);
 });
 
+test('Nov 21 $35 and Dec 6 $25 cancellation and $225 pause release the parked reader before the financial review', async () => {
+  for (const [total,status,error] of [[35,'CANCELED',undefined],[25,'CANCELED',undefined],
+    [225,'REJECTED',{code:'TX-CANCELLED-BY-PAUSE'}]] as const) {
+    const h=cancellation({status,error,detail:undefined},true,200,total);
+    h.payment.parked_at='2026-12-17';
+    assert.equal((await h.gateway.status(h.request,h.actor)).state,'canceled_before_card_review');
+    assert.ok(h.payment.reader_released_at);
+    assert.equal(h.payment.state,'pending');
+    assert.equal(h.settlements.length,0);
+    assert.equal((await h.gateway.status(h.request,h.actor,undefined,true)).state,status==='CANCELED'?'canceled':'failed');
+    assert.equal(h.settlements.length,1);
+    assert.equal(h.posts,0);
+
+    for (const conflict of [{reference:'other'},{status:'PENDING'},{amount_paid:1},{is_retry_enabled:true}]) {
+      const other=cancellation({status,error,detail:undefined,...conflict},true,200,total);
+      other.payment.parked_at='2026-12-17';
+      await other.gateway.status(other.request,other.actor);
+      assert.equal(other.payment.reader_released_at,null);
+      assert.equal(other.settlements.length,0);
+    }
+  }
+});
+
 const sparseChipRejection = {
   status:'REJECTED',error:{code:'CD-CHIP-CANNOT-READ'},is_split_payment_enabled:false,detail:undefined,
 };
@@ -91,12 +119,12 @@ test('the observed paused PinPad rejection requires an explicit before-card conf
 });
 
 test('the exact non-split chip rejection closes the original attempt without another provider charge', async () => {
-  const h = cancellation(sparseChipRejection);
+  const h = cancellation(sparseChipRejection,true,200,310);
   const result = await h.gateway.status(h.request,h.actor);
   assert.equal(result.state,'failed');
   assert.equal(result.failureReason,'chip_unreadable');
   assert.deepEqual(h.settlements[0].p_evidence,{
-    reference:`pos-${h.request}`,amount_cents:5000,paid_cents:0,tip_cents:0,currency:'MXN',device:config.serial,
+    reference:`pos-${h.request}`,amount_cents:31000,paid_cents:0,tip_cents:0,currency:'MXN',device:config.serial,
     status:'REJECTED',transaction:'',webhook_revision:0,provider_rejection_code:'CD-CHIP-CANNOT-READ',confirmation_source:'pinpad_single_intent_chip_read_rejection',
   });
   assert.deepEqual(await h.gateway.start(h.request,h.actor),result);

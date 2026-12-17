@@ -29,7 +29,7 @@ export async function managerContinuityCases(db,ids) {
     await db.query('begin');
     try {
       const product=randomUUID(),request=randomUUID(),provider='pinpad-'+randomUUID(),tx=randomUUID();
-      const amount=scenario==='chip_reversal'?95:50;
+      const amount=scenario==='chip_reversal'?95:scenario==='parked_conflict'?435:50;
       await db.query("insert into public.products(id,name,price,category,is_active,customizable,wizard_steps) values($1,'Continuidad',$2,'Bebidas',true,false,'{}')",[product,amount]);
       await role('authenticated');
       const first=await rpc('pos_open_shift',randomUUID(),100,20);
@@ -109,6 +109,10 @@ export async function managerContinuityCases(db,ids) {
         if (scenario==='parked_conflict') {
           await role('authenticated',ids.cashier);
           eq(await rpc('pos_clip_park',request),true);
+          const receiptOrder=randomUUID(),duplicateReceiptOrder=randomUUID();
+          await rpc('pos_clip_prepare',receiptOrder,{...payload,pager_number:3});
+          eq(await rpc('pos_clip_park',receiptOrder),true);
+          await rpc('pos_clip_prepare_manual',duplicateReceiptOrder,{...payload,pager_number:4});
           const attempts=Array.from({length:3},()=>randomUUID());
           for(const [index,next] of attempts.entries()){
             await role('authenticated',ids.cashier);
@@ -125,6 +129,32 @@ export async function managerContinuityCases(db,ids) {
           assert.ok(previous.reader_released_at);checks++;
           await gateway.start(attempts[2],ids.cashier);
           eq(posts,1);
+          // Recording an existing manual approval must work while another
+          // checkout is on the physical reader.
+          const receiptReference='CLIP-'+randomUUID();
+          await role('authenticated',ids.barista);
+          eq(await rpc('pos_clip_begin_manual_receipt',receiptOrder),false);
+          await role('authenticated',ids.cashier);
+          await deny(()=>rpc('pos_clip_manual_handoff',receiptOrder,true));
+          eq(await rpc('pos_clip_set_cash_collection',receiptOrder,true),true);
+          eq(await rpc('pos_clip_begin_manual_receipt',receiptOrder),false);
+          eq(await rpc('pos_clip_set_cash_collection',receiptOrder,false),true);
+          await db.query('reset role');
+          await db.query("update cafe_private.clip_payments set evidence=coalesce(evidence,'{}')||'{\"provider_recheck\":true}' where request_id=$1",[receiptOrder]);
+          await role('authenticated',ids.cashier);
+          eq(await rpc('pos_clip_begin_manual_receipt',receiptOrder),false);
+          await db.query('reset role');
+          await db.query("update cafe_private.clip_payments set evidence=evidence-'provider_recheck' where request_id=$1",[receiptOrder]);
+          await role('authenticated',ids.cashier);
+          eq(await rpc('pos_clip_begin_manual_receipt',receiptOrder),true);
+          eq(await rpc('pos_clip_set_cash_collection',receiptOrder,true),false);
+          const manualSale=await rpc('pos_clip_record_manual_receipt',receiptOrder,receiptReference);
+          assert.ok(manualSale.id);checks++;
+          eq(await rpc('pos_clip_record_manual_receipt',receiptOrder,receiptReference),manualSale);
+          eq(await rpc('pos_clip_begin_manual_receipt',duplicateReceiptOrder),true);
+          await deny(()=>rpc('pos_clip_record_manual_receipt',duplicateReceiptOrder,receiptReference));
+          await role('service_role');
+          eq((await rpc('pos_clip_get',attempts[2],ids.cashier)).state,'pending');
           nextApproved=true;
           eq((await gateway.status(attempts[2],ids.cashier)).state,'completed');
           eq((await db.query('select count(*)::int n from public.orders where request_id=$1',[request])).rows[0].n,0);

@@ -15,7 +15,8 @@ test('Caja shows the reader and guides manual recovery only after Clip reports f
   let readerFreshness = 10_000;
   let expiresWithReading = false;
   let failureReason: string | undefined;
-  let handoffs = 0, saves = 0, discarded = 0, confirmations = 0;
+  let handoffs = 0, saves = 0, discarded = 0, confirmations = 0, parked = 0;
+  const receiptOnlyHandoffs: (boolean|undefined)[] = [];
   const recoveryActions: (boolean|undefined)[] = [];
   for (const [key,value] of Object.entries({
     window:dom.window, document:dom.window.document, IS_REACT_ACT_ENVIRONMENT:true,
@@ -41,8 +42,8 @@ test('Caja shows the reader and guides manual recovery only after Clip reports f
   const render = (key:string,manualOnly=false,automaticOff=false) => act(async () => root.render(createElement('div',null,
     automaticOff ? createElement(ClipReaderStatus,{status:null,automaticOff:true}) : createElement(Reader),
     createElement(ClipPaymentStatus,{
-      key,requestId:'original',total:50,manualOnly,initialReceipt:'CLIP-TEST-934',onReviewLater:async()=>{},onReady:send=>{recoveryActions.push(send);},
-      onHandoff:async ()=>{handoffs++;state='manual_pending';return true;},
+      key,requestId:'original',total:50,manualOnly,initialReceipt:'CLIP-TEST-934',onReviewLater:async()=>{parked++;},onReady:send=>{recoveryActions.push(send);},
+      onHandoff:async receiptOnly=>{handoffs++;receiptOnlyHandoffs.push(receiptOnly);state='manual_pending';return true;},
       onRecordManual:async receipt=>{assert.equal(receipt,'CLIP-TEST-934');saves++;},onDiscard:async()=>{discarded++;},
     }),
   )));
@@ -130,6 +131,7 @@ test('Caja shows the reader and guides manual recovery only after Clip reports f
     assert.equal(handoffs,1);
     await click(button('Ya pagó con tarjeta')!);
     assert.equal(handoffs,2);
+    assert.equal(receiptOnlyHandoffs.at(-1),true);
     assert.equal(saves,1);
     assert.match(host.textContent!,/No vuelvas a cobrar/);
     assert.doesNotMatch(host.textContent!,/Abre la app Clip/);
@@ -168,7 +170,14 @@ test('Caja shows the reader and guides manual recovery only after Clip reports f
     state='review';
     await render('terminal-confirmation-offline');
     assert.equal(button('Guardar pago con tarjeta'),undefined);
-    await click(button('Pago cancelado en terminal')!);
+    await click(button('Pago rechazado o cancelado en terminal')!);
+    await click(button('Sí o no sé')!);
+    assert.equal(parked,2);
+    assert.equal(confirmations,2);
+    assert.equal(button('Cobrar en Clip'),undefined);
+    await render('terminal-confirmation-no-card');
+    await click(button('Pago rechazado o cancelado en terminal')!);
+    await click(button('No pasaron la tarjeta')!);
     assert.ok(button('Cobrar en Clip'));
     assert.equal(handoffs,2);
     assert.equal(confirmations,3);

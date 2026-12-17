@@ -1158,7 +1158,7 @@ export default function POSPage({appearance='workspace',clipEnabled=false,clipCo
     void processCheckout(undefined,'automatic');
   };
 
-  const changeClipHandoff = async (requestId: string) => {
+  const changeClipHandoff = async (requestId: string, receiptOnly = false) => {
     const key = checkoutReviewKey.current, binding = cartDraft.current;
     return withCheckoutLock(key, async () => {
         if (key !== checkoutReviewKey.current || binding !== cartDraft.current) return false;
@@ -1167,7 +1167,9 @@ export default function POSPage({appearance='workspace',clipEnabled=false,clipCo
           setCheckoutReview(review);
           return false;
         }
-        const { data, error } = await withDeadline(() => supabase.rpc('pos_clip_manual_handoff', { p_request:requestId, p_begin:true }));
+        const { data, error } = await withDeadline(() => receiptOnly
+          ? supabase.rpc('pos_clip_begin_manual_receipt', {p_request:requestId})
+          : supabase.rpc('pos_clip_manual_handoff', {p_request:requestId,p_begin:true}));
         if (error) throw new Error(errorMessage(error));
         return data === true && key === checkoutReviewKey.current && binding === cartDraft.current;
     });
@@ -1217,10 +1219,10 @@ export default function POSPage({appearance='workspace',clipEnabled=false,clipCo
     refreshParkedClip.current();
   };
 
-  const updateParkedClip = async (requestId: string, action: 'manual'|'record-card'|'record-cash'|'unpaid'|'release-manual', receipt?: string) => {
+  const updateParkedClip = async (requestId: string, action: 'manual'|'manual-receipt'|'record-card'|'record-cash'|'unpaid'|'release-manual', receipt?: string) => {
     const key=checkoutReviewKey.current;
     const routine={
-      manual:'pos_clip_manual_handoff', 'release-manual':'pos_clip_release_manual_reader', 'record-card':'pos_clip_record_manual_receipt',
+      manual:'pos_clip_manual_handoff', 'manual-receipt':'pos_clip_begin_manual_receipt', 'release-manual':'pos_clip_release_manual_reader', 'record-card':'pos_clip_record_manual_receipt',
       'record-cash':'pos_clip_record_parked_cash', unpaid:'pos_clip_return_unpaid',
     }[action];
     const result=await withCheckoutLock(`${key}:parked:${requestId}`,async()=>{
@@ -1236,8 +1238,8 @@ export default function POSPage({appearance='workspace',clipEnabled=false,clipCo
       if (key!==checkoutReviewKey.current) return false;
       if (action==='unpaid') setParkedClips(current=>current.filter(payment=>payment.requestId!==requestId));
       if (action==='record-card') localStorage.removeItem(receiptKey);
-      if (action!=='manual') setParkedDetailId(null);
-      return action!=='manual' || data===true;
+      if (action!=='manual' && action!=='manual-receipt') setParkedDetailId(null);
+      return (action!=='manual' && action!=='manual-receipt') || data===true;
     });
     refreshParkedClip.current();
     return result;
@@ -1357,7 +1359,7 @@ export default function POSPage({appearance='workspace',clipEnabled=false,clipCo
   const clipPaymentStatus = checkoutReview?.provider === 'clip' && checkoutReview.requestId && checkoutReview.payload && (
     <ClipPaymentStatus key={checkoutReview.requestId} requestId={checkoutReview.requestId} total={checkoutReview.total} manualOnly={checkoutReview.clipMode==='manual'}
       onReady={send => void processCheckout(undefined,undefined,{requestId:checkoutReview.requestId!,send})}
-      onHandoff={() => changeClipHandoff(checkoutReview.requestId!)}
+      onHandoff={receiptOnly => changeClipHandoff(checkoutReview.requestId!,receiptOnly)}
       onRecordManual={receipt => processCheckout({requestId:checkoutReview.requestId!,receipt})}
       onReviewLater={()=>parkClip()} onReleaseManual={()=>parkClip(true)}
       onDiscard={() => returnUnpaidClip(checkoutReview.requestId!)}/>
@@ -1973,7 +1975,7 @@ export default function POSPage({appearance='workspace',clipEnabled=false,clipCo
         </div> : parkedDetail && parkedDetail.state!=='completed' ? <>
           <ClipPaymentStatus key={parkedDetail.requestId} requestId={parkedDetail.requestId} total={parkedDetail.total} parked
             onReady={send=>{if (send!==true) { refreshParkedClip.current(); setParkedDetailId(null); }}}
-            onHandoff={()=>updateParkedClip(parkedDetail.requestId,'manual')}
+            onHandoff={receiptOnly=>updateParkedClip(parkedDetail.requestId,receiptOnly?'manual-receipt':'manual')}
             initialReceipt={parkedReceipt}
             onReleaseManual={async()=>{await updateParkedClip(parkedDetail.requestId,'release-manual');}}
             onRecordManual={async receipt => { await updateParkedClip(parkedDetail.requestId,'record-card',receipt); }}

@@ -422,6 +422,13 @@ export class ClipGateway {
         }
         const canceled = data.status === 'CANCELED' || data.status === 'REJECTED';
         const finalStatus = canceled || data.status === 'APPROVED' || data.status === 'COMPLETED';
+        const providerError = data.error as {code?:unknown} | undefined;
+        const chipRejected = data.status === 'REJECTED' && providerError?.code === chipReadRejection;
+        const paused = data.status === 'REJECTED' && providerError?.code === pauseRejection;
+        const sparseWithoutPayment = data.detail == null && data.transaction_id == null && data.receipt_no == null
+          && data.receipt_number == null
+          && (data.is_split_payment_enabled == null || data.is_split_payment_enabled === false)
+          && (data.is_retry_enabled == null || data.is_retry_enabled === false);
         const resultSerials = Array.isArray(results) ? results.map(row => (row?.device as {id?:unknown}|undefined)?.id) : [];
         const serialVerified = data.serial_number_pos === p.terminal_serial
           || (data.serial_number_pos == null && resultSerials.length > 0 && resultSerials.every(serial => serial === p.terminal_serial));
@@ -433,7 +440,12 @@ export class ClipGateway {
           && detail.pages.total_results === results.length
           && results.every((row,index) => (row?.metadata as {pinpad_request_id?:unknown}|undefined)?.pinpad_request_id === id
             && (resultSerials[index] === p.terminal_serial || row.device == null));
-        if (p.parked_at && !p.reader_released_at && finalStatus && (serialVerified || linkedDetail)) {
+        const linkedSparseEnd = p.parked_at && !p.reader_released_at && data.serial_number_pos == null
+          && p.provider_id === id && (data.status === 'CANCELED' || paused)
+          && sparseWithoutPayment && !paymentEvidence && !p.evidence?.provider_payment_seen
+          && [data.amount_paid,data.paid_amount,data.captured_amount,data.amount_captured,data.amount_refunded,data.tip_amount]
+            .every(value => clipCents(value ?? 0) === 0);
+        if (p.parked_at && !p.reader_released_at && finalStatus && (serialVerified || linkedDetail || linkedSparseEnd)) {
             if (!p.provider_id) {
               await clipRpc(this.db,'pos_clip_attach',{...this.args(p),p_provider:id});
               p = await this.read(request,actor);
@@ -481,13 +493,6 @@ export class ClipGateway {
           p = await this.read(request, actor);
           if (p.state !== 'pending' || p.provider_id !== id) return this.publicState(p);
         }
-        const providerError = data.error as {code?:unknown} | undefined;
-        const chipRejected = data.status === 'REJECTED' && providerError?.code === chipReadRejection;
-        const paused = data.status === 'REJECTED' && providerError?.code === pauseRejection;
-        const sparseWithoutPayment = data.detail == null && data.transaction_id == null && data.receipt_no == null
-          && data.receipt_number == null
-          && (data.is_split_payment_enabled == null || data.is_split_payment_enabled === false)
-          && (data.is_retry_enabled == null || data.is_retry_enabled === false);
         const evidence = { reference:data.reference,amount_cents:clipCents(data.amount),paid_cents:paid,tip_cents:tip,
           currency:'MXN',device:p.terminal_serial,status:data.status,transaction:'',webhook_revision:webhookRevision,
           ...(chipRejected ? {provider_rejection_code:chipReadRejection} : {}) };

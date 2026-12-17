@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { withDeadline } from '@/lib/request-deadline';
 
 export default function ClipPaymentStatus({requestId,total,manualOnly=false,parked=false,initialReceipt='',onReady,onHandoff,onRecordManual,onDiscard,onReviewLater,onRecordCash,onReleaseManual,onCashCollection}:{
-  requestId:string; total:number; onReady:(send?:boolean)=>void; onHandoff:()=>Promise<boolean>;
+  requestId:string; total:number; onReady:(send?:boolean)=>void; onHandoff:(receiptOnly?:boolean)=>Promise<boolean>;
   manualOnly?:boolean; parked?:boolean; initialReceipt?:string; onRecordManual:(receipt:string)=>Promise<void>; onDiscard:()=>Promise<void>;
   onCashCollection?:(begin:boolean)=>Promise<void>; onReleaseManual?:()=>Promise<void>; onReviewLater?:()=>Promise<void>; onRecordCash?:()=>Promise<void>;
 }) {
@@ -21,6 +21,7 @@ export default function ClipPaymentStatus({requestId,total,manualOnly=false,park
   const [error,setError] = useState('');
   const [actionError,setActionError] = useState('');
   const [cardPresented,setCardPresented] = useState(false);
+  const [terminalReport,setTerminalReport] = useState(false);
   const [canCancelUnclaimed,setCanCancelUnclaimed] = useState(false);
   const [manualReleased,setManualReleased] = useState(false);
   const [waited,setWaited] = useState(false);
@@ -89,11 +90,12 @@ export default function ClipPaymentStatus({requestId,total,manualOnly=false,park
   const retired = state === 'retired';
   const canceled = state === 'canceled';
   const confirmBeforeCard = state === 'canceled_before_card_review';
+  const needsReview = state === 'review' || (waited && (state === 'pending' || state === 'dispatching'));
+  const askAboutCard = confirmBeforeCard || (terminalReport && needsReview);
   const terminalBusy = state === 'failed' && failureReason === 'terminal_busy';
   const chipUnreadable = failureReason === 'chip_unreadable';
   const terminalUnavailable = failureReason === 'terminal_not_active' || failureReason === 'terminal_status_unavailable';
   const canChooseManual = !terminalBusy && (state === 'failed' || canceled) && (!manualOnly || Boolean(error));
-  const needsReview = state === 'review' || (waited && (state === 'pending' || state === 'dispatching'));
   const action = async (callback:()=>Promise<void>, failureMessage = 'No se confirmó. Revisa Clip antes de volver a cobrar.') => {
     setChanging(true);
     setActionError('');
@@ -112,9 +114,10 @@ export default function ClipPaymentStatus({requestId,total,manualOnly=false,park
     setState(reply.state);
   };
   const prepareManual = async (showChargeInstructions: boolean) => {
-    if (!await onHandoff()) throw new Error();
+    if (!await onHandoff(!showChargeInstructions)) throw new Error();
     setError('');
     setInstructions(showChargeInstructions);
+    setManualReleased(!showChargeInstructions);
     setState('manual_pending');
   };
   const cancelUnclaimed = async () => {
@@ -129,7 +132,7 @@ export default function ClipPaymentStatus({requestId,total,manualOnly=false,park
     <div className="workspace-dialog-content caja-clip-content">
       <strong className="caja-clip-amount">{new Intl.NumberFormat('es-MX',{style:'currency',currency:'MXN'}).format(total)} <small className="text-lg">MXN</small></strong>
       <p role="status" className="text-base font-semibold">
-        {cashPending ? 'Cobro en efectivo' : manual ? 'Cobro manual' : prepared ? 'Listo para cobrar' : retired ? 'Cobro cerrado' : terminalBusy ? 'La terminal sigue ocupada' : canceled ? 'Pago cancelado' : confirmBeforeCard ? 'Revisa el pago' : canChooseManual ? chipUnreadable ? 'PinPad no leyó el chip' : terminalUnavailable ? 'PinPad no disponible' : 'Sin cobro' : state === 'failed' ? 'Abriendo cobro manual…' : needsReview ? 'Estamos comprobando el pago' : state === 'pending' ? 'Esperando a PinPad…' : 'Revisando pago…'}
+        {cashPending ? 'Cobro en efectivo' : manual ? 'Cobro manual' : prepared ? 'Listo para cobrar' : retired ? 'Cobro cerrado' : terminalBusy ? 'La terminal sigue ocupada' : canceled ? 'Pago cancelado' : askAboutCard ? 'Revisa el pago' : canChooseManual ? chipUnreadable ? 'PinPad no leyó el chip' : terminalUnavailable ? 'PinPad no disponible' : 'Sin cobro' : state === 'failed' ? 'Abriendo cobro manual…' : needsReview ? 'Estamos comprobando el pago' : state === 'pending' ? 'Esperando a PinPad…' : 'Revisando pago…'}
       </p>
       {cashPending ? <p>{freshCashCollection?'Recibe el importe exacto en pesos y guarda la venta.':'Comprueba si ya recibiste el efectivo antes de volver a cobrar.'}</p> : manual ? <p>{instructions
         ? 'Abre la app Clip y cobra el importe. Confirma aquí cuando Clip muestre Aprobado. Si ya cobraste, revisa Transacciones.'
@@ -139,7 +142,7 @@ export default function ClipPaymentStatus({requestId,total,manualOnly=false,park
         : terminalBusy ? <p>Termina o cancela el cobro que aparece en Clip. Caja todavía no envió este pedido.</p>
         : retired ? <p>{failureReason==='fully_refunded'?'Clip confirmó el reembolso completo.':'Este intento ya se cerró. Actualiza los pagos pendientes.'}</p>
         : canceled ? <p>Clip no hizo el cobro.</p>
-        : confirmBeforeCard ? <p>{cardPresented ? 'Avisa al encargado. No vuelvas a cobrar este pedido.' : '¿El cliente presentó la tarjeta antes de la cancelación?'}</p>
+        : askAboutCard ? <p>{cardPresented ? 'Avisa al encargado. No vuelvas a cobrar este pedido.' : '¿El cliente presentó la tarjeta antes del rechazo o la cancelación?'}</p>
         : canChooseManual ? (terminalUnavailable && <p>Puedes cobrar en la app Clip si la terminal está lista para recibir el pago.</p>)
         : needsReview ? <>
           <p>{!parked && onReviewLater ? 'No repitas este cobro. Guarda el pedido y sigue con otro.' : 'No repitas este cobro.'}</p>
@@ -166,9 +169,15 @@ export default function ClipPaymentStatus({requestId,total,manualOnly=false,park
         }}>No hubo cobro</button>}
         <button type="button" className="workspace-primary" disabled={changing || !receipt.trim()} onClick={()=>void action(()=>onRecordManual(receipt.trim()))}>Guardar pago con tarjeta</button>
       </>}
-      {confirmBeforeCard && !cardPresented && <>
-        <button type="button" disabled={changing} onClick={()=>setCardPresented(true)}>Sí o no sé</button>
-        <button type="button" disabled={changing} onClick={()=>void action(()=>confirmBeforeCardCancellation(true))}>No pasaron la tarjeta</button>
+      {askAboutCard && !cardPresented && <>
+        <button type="button" disabled={changing} onClick={()=>{
+          setCardPresented(true);
+          if (!parked && onReviewLater) void action(onReviewLater);
+        }}>Sí o no sé</button>
+        <button type="button" disabled={changing} onClick={()=>void action(async()=>{
+          await confirmBeforeCardCancellation(true);
+          setTerminalReport(false);
+        })}>No pasaron la tarjeta</button>
       </>}
       {terminalBusy && <button type="button" className="workspace-primary" disabled={changing} onClick={()=>void action(onDiscard)}>Volver al pedido</button>}
       {canChooseManual && <>
@@ -191,14 +200,13 @@ export default function ClipPaymentStatus({requestId,total,manualOnly=false,park
       {!manual && !retired && !canceled && !prepared && state !== 'failed' && (!confirmBeforeCard || cardPresented) &&
         <button type="button" disabled={changing} onClick={() => refresh.current()}>Revisar pago</button>
       }
-      {needsReview && !confirmBeforeCard && <button type="button" disabled={changing} onClick={() => {
-        if (window.confirm('¿Viste este cobro cancelado en Clip y el cliente nunca presentó la tarjeta?'))
-          void action(()=>confirmBeforeCardCancellation(true));
-      }}>Pago cancelado en terminal</button>}
+      {needsReview && !askAboutCard && <button type="button" disabled={changing} onClick={() => {
+        setTerminalReport(true);
+      }}>Pago rechazado o cancelado en terminal</button>}
       {state === 'pending' && canCancelUnclaimed &&
         <button type="button" disabled={changing} onClick={()=>void action(cancelUnclaimed)}>Pedir cancelación</button>
       }
-      {!parked && onReviewLater && (needsReview || state === 'prepared' || state === 'pending' || state === 'dispatching' || confirmBeforeCard || (manual && !onReleaseManual)) &&
+      {!parked && onReviewLater && (needsReview || state === 'prepared' || state === 'pending' || state === 'dispatching' || confirmBeforeCard || (manual && (manualReleased || !onReleaseManual))) &&
         <button type="button" className="workspace-primary" disabled={changing} onClick={()=>void action(onReviewLater)}>Guardar y seguir</button>
       }
     </footer>
