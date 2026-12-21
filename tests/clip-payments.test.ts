@@ -229,6 +229,30 @@ test('an approved payment combines the verified card and loyalty amounts exactly
   assert.equal((h.settlementEvidence as Record<string,unknown>).loyalty_cents,1379);
   assert.equal(JSON.stringify(h.settlementEvidence).includes('spent_points'),false);
 });
+test('a full $225 approval with loyalty not allowed settles the original attempt exactly once',async()=>{
+  const transaction={transaction_id:randomUUID(),status:'approved',currency:'MXN',amount:225,paid_amount:225,
+    tip_amount:0,amount_refunded:0,device:{id:config.serial},metadata:{pinpad_request_id:provider},
+    payment_method:{card:{loyalty:{apply:'not_allowed'}}}};
+  const detail={pages:{total:1,total_results:1},results:[transaction]};
+  const h=harness({total:225,change:{status:'APPROVED',amount:'225.00',amount_paid:'225.00',tip_amount:undefined,detail}});
+  h.payment.state='pending';h.payment.provider_id=provider;
+  assert.equal((await h.gateway.status(request,actor)).state,'completed');
+  assert.equal((await h.gateway.status(request,actor)).state,'completed');
+  assert.equal(h.posts,0);assert.equal(h.settlements,1);
+  assert.equal((h.settlementEvidence as Record<string,unknown>).paid_cents,22500);
+  assert.equal((h.settlementEvidence as Record<string,unknown>).loyalty_cents,undefined);
+});
+test('not allowed loyalty never permits contradictory points or an underpaid card',async()=>{
+  for (const [paid,loyalty] of [[225,{apply:'not_allowed',amount:1}],[225,{apply:'not_allowed',spent_points:1}],
+    [224,{apply:'not_allowed',amount:1,spent_points:100}],[225,{apply:'unknown'}]] as const) {
+    const detail={pages:{total:1,total_results:1},results:[{transaction_id:randomUUID(),status:'approved',currency:'MXN',amount:225,
+      paid_amount:paid,tip_amount:0,amount_refunded:0,device:{id:config.serial},payment_method:{card:{loyalty}}}]};
+    const h=harness({total:225,change:{status:'APPROVED',amount:'225.00',amount_paid:'225.00',detail}});
+    h.payment.state='pending';h.payment.provider_id=provider;
+    assert.notEqual((await h.gateway.status(request,actor)).state,'completed');
+    assert.equal(h.posts,0);assert.equal(h.settlements,0);
+  }
+});
 test('Dec 20 $205 approval combines $58.91 card and $146.09 points exactly once',async()=>{
   const detail={pages:{total:1,total_results:1},results:[{transaction_id:randomUUID(),status:'approved',currency:'MXN',amount:205,
     paid_amount:58.91,tip_amount:0,amount_refunded:0,device:{id:config.serial},

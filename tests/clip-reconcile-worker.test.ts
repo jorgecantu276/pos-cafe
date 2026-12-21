@@ -133,7 +133,7 @@ test('a failed provisional attempt is recovered only from matching authenticated
     if(init?.method==='POST')posts++;
     return Response.json({pinpad_request_id:provider,reference:`pos-${request}`,amount:'50.00',amount_paid:'50.00',status:'COMPLETED',
       detail:{pages:{total:1,total_results:1},results:[{transaction_id:transaction,status:'approved',currency:'MXN',amount:50,paid_amount:50,
-        tip_amount:0,amount_refunded:0,device:{id:'TESTSERIAL'}}]},...providerChange});
+        tip_amount:0,amount_refunded:0,device:{id:'TESTSERIAL'},payment_method:{card:{loyalty:{apply:'not_allowed'}}}}]},...providerChange});
   };
   const realGateway=new ClipGateway(db,{enabled:true,tokenReady:true,token:'SYNTHETIC',serial:'TESTSERIAL',webhook:'https://test.invalid'},fetcher);
   assert.match((await realGateway.reviewLateNotification(request,null)).message,/guardó la venta/);
@@ -143,11 +143,35 @@ test('a failed provisional attempt is recovered only from matching authenticated
   assert.match((await realGateway.reviewLateNotification(request,null)).message,/requiere revisión/);
   assert.equal(recoveries,2);assert.equal(posts,0);
   const returned={transaction_id:transaction,status:'approved',currency:'MXN',amount:50,paid_amount:50,
-    tip_amount:0,amount_refunded:50,device:{id:'TESTSERIAL'}};
+    tip_amount:0,amount_refunded:50,device:{id:'TESTSERIAL'},payment_method:{card:{loyalty:{apply:'not_allowed'}}}};
   providerChange={amount_refunded:50,detail:{pages:{total:1,total_results:1},results:[returned]}};
   assert.match((await realGateway.reviewLateNotification(request,null)).message,/reembolso completo/);
   assert.equal(refunds,1);assert.equal(recoveries,2);
   providerChange={amount_refunded:50,detail:{pages:{total:1,total_results:1},results:[{...returned,amount_refunded:49}]}};
   await assert.rejects(realGateway.reviewLateNotification(request,null));
   assert.equal(refunds,1);assert.equal(posts,0);
+});
+test('a completed full-card sale with not allowed loyalty clears only matching late approval',async()=>{
+  const request=randomUUID(),actor=randomUUID(),provider=`pinpad-${randomUUID()}`,transaction=randomUUID();
+  const payment={request_id:request,actor_id:actor,state:'completed',terminal_serial:'TESTSERIAL',provider_id:provider,
+    provider_transaction:transaction,quote:{total:225},hints:[],result:{id:randomUUID()},late_webhook_revision:3,
+    evidence:{provider_recheck:true}};
+  let cleared=0,loyalty:Record<string,unknown>={apply:'not_allowed'};
+  const db={rpc:async(name:string,args:Record<string,unknown>)=>{
+    if(name==='pos_clip_get')return {data:structuredClone(payment),error:null};
+    assert.equal(name,'pos_clip_clear_completed_update');assert.equal(args.p_transaction,transaction);
+    cleared++;return {data:true,error:null};
+  }} as unknown as Pick<SupabaseClient,'rpc'>;
+  const fetcher:typeof fetch=async(_url,init)=>{
+    assert.equal(init?.method,'GET');
+    return Response.json({pinpad_request_id:provider,reference:`pos-${request}`,amount:'225.00',amount_paid:'225.00',status:'APPROVED',
+      detail:{pages:{total:1,total_results:1},results:[{transaction_id:transaction,status:'approved',currency:'MXN',amount:225,
+        paid_amount:225,tip_amount:0,amount_refunded:0,device:{id:'TESTSERIAL'},payment_method:{card:{loyalty}}}]}});
+  };
+  const realGateway=new ClipGateway(db,{enabled:true,tokenReady:true,token:'SYNTHETIC',serial:'TESTSERIAL',webhook:'https://test.invalid'},fetcher);
+  assert.match((await realGateway.reviewLateNotification(request,null)).message,/misma venta/);
+  assert.equal(cleared,1);
+  loyalty={apply:'not_allowed',spent_points:1};
+  await assert.rejects(realGateway.reviewLateNotification(request,null));
+  assert.equal(cleared,1);
 });

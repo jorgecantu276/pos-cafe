@@ -39,6 +39,11 @@ export function clipCents(value: unknown): number {
   if (!Number.isSafeInteger(amount)) throw Error('Importe CLIP inválido');
   return amount;
 }
+function noLoyaltyRedemption(loyalty: {apply?:unknown;amount?:unknown;spent_points?:unknown}|null|undefined): boolean {
+  return loyalty==null || ((loyalty.apply==='false' || loyalty.apply===false || loyalty.apply==='not_allowed')
+    && (loyalty.amount==null || clipCents(loyalty.amount)===0)
+    && (loyalty.spent_points==null || loyalty.spent_points===0));
+}
 export async function clipRpc(client: Client, name: string, args: Record<string, unknown>) {
   const { data, error } = await withDeadline(() => client.rpc(name, args));
   if (error?.code === 'PCL01' && (name === 'pos_clip_prepare' || name === 'pos_clip_prepare_manual')) throw new ClipNotSent();
@@ -237,8 +242,7 @@ export class ClipGateway {
     const pointsAmount=transactionPaid!==paid && loyalty?.apply==='true' && typeof loyalty.spent_points==='number'
       && Number.isSafeInteger(loyalty.spent_points) && loyalty.spent_points>0 ? clipCents(loyalty.amount) : 0;
     const paidWithPoints=transactionPaid>0 && pointsAmount>0 && transactionPaid+pointsAmount===paid;
-    if ((transactionPaid===paid && loyalty!=null && ((loyalty.apply!=='false' && loyalty.apply!==false)
-      || (loyalty.amount!=null && clipCents(loyalty.amount)!==0) || (loyalty.spent_points!=null && loyalty.spent_points!==0)))
+    if ((transactionPaid===paid && !noLoyaltyRedemption(loyalty))
       || [transaction.amount_paid,transaction.captured_amount,transaction.amount_captured].some(value=>value!=null && clipCents(value)!==transactionPaid)
       || transaction.status!=='approved' || transaction.currency!=='MXN' || device?.id!==p.terminal_serial
       || clipCents(transaction.amount)!==paid || (transactionPaid!==paid && !paidWithPoints)
@@ -281,8 +285,7 @@ export class ClipGateway {
           && [data.paid_amount,data.captured_amount,data.amount_captured,tx.amount_paid,tx.captured_amount,tx.amount_captured]
             .every(value=>value==null || clipCents(value)===expected)
           && (data.tip_amount==null || clipCents(data.tip_amount)===0)
-          && (loyalty==null || ((loyalty.apply==='false'||loyalty.apply===false||(chipReversal&&loyalty.apply==='not_allowed'))
-            && (loyalty.amount==null || clipCents(loyalty.amount)===0) && (loyalty.spent_points==null || loyalty.spent_points===0)))
+          && noLoyaltyRedemption(loyalty)
           && uuid.test(String(tx.transaction_id)) && clipCents(tx.amount)===expected
           && clipCents(tx.amount_refunded)===expected && clipCents(tx.tip_amount)===0
           && (data.amount_refunded==null || clipCents(data.amount_refunded)===expected)) {
@@ -330,8 +333,7 @@ export class ClipGateway {
           || [tx.amount_paid,tx.captured_amount,tx.amount_captured].some(value => value != null && clipCents(value) !== recordedCardAmount)
           || (p.evidence.loyalty_cents != null && (loyalty?.apply !== 'true' || clipCents(loyalty.amount) !== p.evidence.loyalty_cents
             || typeof loyalty.spent_points !== 'number' || !Number.isSafeInteger(loyalty.spent_points) || loyalty.spent_points <= 0))
-          || (p.evidence.loyalty_cents == null && loyalty != null && ((loyalty.apply !== 'false' && loyalty.apply !== false)
-            || (loyalty.amount != null && clipCents(loyalty.amount) !== 0) || (loyalty.spent_points != null && loyalty.spent_points !== 0))))
+          || (p.evidence.loyalty_cents == null && !noLoyaltyRedemption(loyalty)))
           throw Error('Changed');
         const cleared = await clipRpc(this.db,'pos_clip_clear_completed_update',{p_request:request,p_provider:id,
           p_transaction:p.provider_transaction,p_revision:p.late_webhook_revision,p_admin:admin});
