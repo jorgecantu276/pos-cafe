@@ -54,6 +54,26 @@ try {
       if (!order || order.cashier_id !== actor) return send(response, 406, { code: 'PGRST116', message: 'No rows' });
       return send(response, 200, order);
     }
+    if (request.method === 'POST' && url.pathname === '/rest/v1/rpc/pos_clip_fulfillment_receipt') {
+      let bytes = ''; for await (const chunk of request) bytes += chunk;
+      let body;
+      try { body = JSON.parse(bytes); } catch { return send(response, 400, { message: 'Invalid receipt lookup' }); }
+      if (!body || typeof body !== 'object' || Object.keys(body).length !== 1
+        || typeof body.p_order !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(body.p_order)) {
+        return send(response, 400, { message: 'Invalid receipt lookup' });
+      }
+      // This fixture never delegates another cashier's receipts.
+      return send(response, 200, null);
+    }
+    if (request.method === 'POST' && url.pathname === '/rest/v1/rpc/pos_clip_fulfillment_jobs') {
+      let bytes = ''; for await (const chunk of request) bytes += chunk;
+      let body;
+      try { body = JSON.parse(bytes); } catch { return send(response, 400, { message: 'Invalid jobs lookup' }); }
+      if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).length !== 0) {
+        return send(response, 400, { message: 'Invalid jobs lookup' });
+      }
+      return send(response, 200, []);
+    }
     return send(response, 400, { message: 'This local fixture refuses business writes and unknown routes' });
   });
   await new Promise((resolve, reject) => { backend.once('error', reject); backend.listen(0, '127.0.0.1', resolve); });
@@ -259,7 +279,10 @@ try {
   assert.deepEqual((await spool()).filter(job => job.orderId === bulk).map(job => job.audience), ['customer']);
   pass('A bulk order above the label limit still gets its receipt and never submits a preparation job');
   const privateResponse = await http(); assert.match(privateResponse.headers.get('cache-control'), /private.*no-store/);
-  assert.equal(methods.some(method => method.includes('/rpc/') || /^(PATCH|DELETE) /.test(method) || (method.startsWith('POST ') && !method.includes('/auth/v1/token'))), false);
+  assert.ok(methods.includes('POST /rest/v1/rpc/pos_clip_fulfillment_receipt'));
+  assert.ok(methods.includes('POST /rest/v1/rpc/pos_clip_fulfillment_jobs'));
+  assert.deepEqual(methods.filter(method => !(method.startsWith('GET ') && !method.includes('/rpc/'))
+    && !['POST /auth/v1/token','POST /rest/v1/rpc/pos_clip_fulfillment_receipt','POST /rest/v1/rpc/pos_clip_fulfillment_jobs'].includes(method)), []);
   pass('Print retries perform no checkout/stock/payment writes; responses are private and uncached');
   await mkdir(path.join(work, 'printing-acceptance'), { recursive: true });
   const result = { date: '2026-10-31', passed: checks.length, checks,
