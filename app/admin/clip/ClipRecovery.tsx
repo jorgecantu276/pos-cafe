@@ -5,7 +5,7 @@ import { useResource } from '@/lib/use-resource';
 import { withDeadline } from '@/lib/request-deadline';
 import { SettingsGroup, SettingsRow, SettingsNotice } from '../Settings';
 
-type PendingPayment = {request_id:string;cashier:string;state:string;total:number;pager_number:number|null;provider_id:string|null;created_at:string;manual_started?:boolean;cash_collection_started?:boolean;manager_generation?:number;sale_recorded?:boolean;review_revision?:number;review_transaction?:string|null;needs_attention?:boolean;reconcile_attempts?:number|null;reconcile_next_at?:string|null};
+type PendingPayment = {request_id:string;cashier:string;state:string;total:number;pager_number:number|null;provider_id:string|null;created_at:string;manual_started?:boolean;cash_collection_started?:boolean;manager_generation?:number;sale_recorded?:boolean;review_revision?:number;review_transaction?:string|null;needs_attention?:boolean;reconcile_attempts?:number|null;reconcile_next_at?:string|null;provider_observation?:{outcome:string;reason:string;paymentSeen:boolean;readerEnded:boolean}|null};
 const handoffKey=(payment:PendingPayment)=>payment.request_id+':'+payment.manager_generation;
 const reviewKey=(payment:PendingPayment)=>[payment.request_id,payment.review_revision,payment.review_transaction].join(':');
 type ManagerPrint = {requestId:string;orderId:string;ticketNumber:number};
@@ -144,6 +144,12 @@ export default function ClipRecovery({ inSales = false, onResolved }: { inSales?
         <div className="settings-job-heading"><h3>{payment.cashier}</h3><span className="settings-value">${Number(payment.total).toFixed(2)}</span></div>
         <p>{new Date(payment.created_at).toLocaleString('es-MX',{timeZone:'America/Matamoros'})}{payment.pager_number?` · Control ${payment.pager_number}`:''}</p>
         {payment.needs_attention && <SettingsNotice>Caja todavía no pudo confirmar el resultado después de {payment.reconcile_attempts ?? 0} consultas. Revisa el pago en Clip.</SettingsNotice>}
+        {payment.provider_observation?.outcome==='approved' && !payment.sale_recorded && <SettingsNotice>Clip confirmó el cobro. Caja conserva la aprobación y recuperará la venta original. No vuelvas a cobrar.</SettingsNotice>}
+        {payment.provider_observation?.outcome==='review' && <SettingsNotice>{payment.provider_observation.paymentSeen
+          ? 'Clip reportó datos de un cobro que requieren conciliación. Conserva el pedido y comprueba el pago.'
+          : ['provider_unavailable','provider_http_error'].includes(payment.provider_observation.reason)
+          ? 'No se pudo consultar Clip. Caja volverá a comprobar el mismo pago.'
+          : 'La respuesta de Clip requiere revisión. Comprueba el pago original.'}</SettingsNotice>}
         {['potential_duplicate','discarded_capture'].includes(payment.state)
           ? <><SettingsNotice>{payment.state==='discarded_capture'?'Clip confirmó un cobro en un pedido descartado. Confirma el reembolso en Clip.':'Clip confirmó el cobro original y hay otro intento de pago iniciado o registrado para este pedido. Revisa ambos pagos en Clip y no vuelvas a cobrar este pedido.'}</SettingsNotice>
           <details className="settings-details"><summary>Registrar revisión del encargado</summary>
@@ -162,7 +168,7 @@ export default function ClipRecovery({ inSales = false, onResolved }: { inSales?
           : payment.state === 'prepared' ? <SettingsNotice>Pedido listo para cobrar en Caja.</SettingsNotice>
           : <><SettingsNotice>Revisa Clip antes de volver a cobrar.</SettingsNotice>
           <div className="settings-editor"><label>Folio del pago en CLIP<input value={ids[payment.request_id]??payment.provider_id??''} disabled={busy} readOnly={Boolean(payment.provider_id)} placeholder="pinpad-…" onChange={event=>setIds(previous=>({...previous,[payment.request_id]:event.target.value.trim()}))}/></label><div><button type="button" className="is-primary" disabled={busy||!(ids[payment.request_id]||payment.provider_id)} onClick={()=>void resolve(payment)}>Comprobar en Clip</button></div></div></>}
-        {(payment.state === 'dispatching' || payment.state === 'pending' || payment.state === 'review') && <details className="settings-details">
+        {(payment.state === 'dispatching' || payment.state === 'pending' || payment.state === 'review') && payment.provider_observation?.outcome!=='approved' && <details className="settings-details">
           <summary>Clip confirmó que no hubo cobro</summary>
           <p>Pide a soporte de Clip que confirme que el pago terminó sin cargo. Anota el folio. {payment.provider_id?'Caja también revisará el pago.':'Disponible después de dos minutos.'}</p>
           <p className="break-all">Referencia para Clip <strong>pos-{payment.request_id}</strong></p>

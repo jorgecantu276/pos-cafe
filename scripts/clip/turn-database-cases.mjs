@@ -333,7 +333,7 @@ export async function clipTurnDatabaseCases(db, connection, ids) {
   await denied(call(cashier,'pos_clip_manual_handoff',lateRequest,true));
   await denied(call(cashier,'pos_clip_return_unpaid',lateRequest));
   equal((await row('select count(*)::int n from orders where register_id=$1',[lateRegister])).n,0);
-  lateEntry.status='COMPLETED';
+  lateEntry.status='PENDING';
   await denied(gateway.reviewLateNotification(lateRequest,ids.admin));
   equal((await call(service,'pos_clip_get',lateRequest,ids.cashier)).evidence.late_webhook,true);
   lateEntry.status='CANCELED';

@@ -124,6 +124,7 @@ test('a failed provisional attempt is recovered only from matching authenticated
   let recoveries=0,refunds=0,posts=0,providerChange:Record<string,unknown>={},outcome='saved';
   const db={rpc:async(name:string,args:Record<string,unknown>)=>{
     if(name==='pos_clip_get')return {data:structuredClone(payment),error:null};
+    if(name==='pos_clip_record_observation')return {data:true,error:null};
     assert.equal(args.p_request,request);
     if(name==='pos_clip_record_verified_refund'){refunds++;return {data:true,error:null};}
     assert.equal(name,'pos_clip_recover_failed_approval');
@@ -159,6 +160,7 @@ test('a completed full-card sale with not allowed loyalty clears only matching l
   let cleared=0,loyalty:Record<string,unknown>={apply:'not_allowed'};
   const db={rpc:async(name:string,args:Record<string,unknown>)=>{
     if(name==='pos_clip_get')return {data:structuredClone(payment),error:null};
+    if(name==='pos_clip_record_observation')return {data:true,error:null};
     assert.equal(name,'pos_clip_clear_completed_update');assert.equal(args.p_transaction,transaction);
     cleared++;return {data:true,error:null};
   }} as unknown as Pick<SupabaseClient,'rpc'>;

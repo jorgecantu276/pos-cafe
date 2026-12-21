@@ -418,22 +418,13 @@ export default function POSPage({appearance='workspace',clipEnabled=false,clipCo
       busy=true;
       clearTimeout(timer);
       try {
-        let rows=await list();
+        const rows=await list();
         if (!current()) return;
         setParkedClips(rows);
         setParkedClipError(false);
-        const unresolved=rows.filter(row=>['pending','dispatching','review'].includes(row.state));
-        if (unresolved.length) {
-          // GET can reconcile a dispatched card; polling never creates a payment.
-          const settled=await Promise.allSettled(unresolved.map(async row=>{
-            const response=await fetch(`/api/payments/clip?request=${encodeURIComponent(row.requestId)}`,{
-              cache:'no-store',signal:AbortSignal.any([controller.signal,AbortSignal.timeout(12_000)]),
-            });
-            return response.ok;
-          }));
-          if (!current()) return;
-          if (settled.some(result=>result.status==='fulfilled' && result.value)) rows=await list();
-        }
+        // The durable reconciliation worker owns parked provider lookups.
+        // Background list refreshes only read the order journal; opening a
+        // specific payment still allows an explicit foreground status check.
         if (!current()) return;
         const acknowledged=new Set<string>();
         for (const item of rows) {

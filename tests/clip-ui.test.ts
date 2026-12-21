@@ -15,6 +15,7 @@ test('Caja shows the reader and guides manual recovery only after Clip reports f
   let readerFreshness = 10_000;
   let expiresWithReading = false;
   let failureReason: string | undefined;
+  let providerPaymentSeen=false,providerApproved=false;
   let handoffs = 0, saves = 0, discarded = 0, confirmations = 0, parked = 0;
   const receiptOnlyHandoffs: (boolean|undefined)[] = [];
   const recoveryActions: (boolean|undefined)[] = [];
@@ -30,7 +31,7 @@ test('Caja shows the reader and guides manual recovery only after Clip reports f
       if (url.endsWith('?reader=1')) return Response.json({state:readerState,validForMs:readerFreshness,expiresWithReading,checkedAt:'2026-12-06T12:25:00Z'});
       assert.equal(url,'/api/payments/clip?request=original');
       if (state === 'not_found') return Response.json({notFound:true},{status:404});
-      return Response.json({requestId:'original',state,failureReason,message:'Estado del cobro'});
+      return Response.json({requestId:'original',state,failureReason,providerPaymentSeen,providerApproved,message:'Estado del cobro'});
     },
   })) {
     properties.set(key,Object.getOwnPropertyDescriptor(globalThis,key));
@@ -57,6 +58,15 @@ test('Caja shows the reader and guides manual recovery only after Clip reports f
     assert.equal(button('Guardar pago con tarjeta'),undefined);
     assert.equal(handoffs,0);
     const online=()=>act(async()=>dom.window.dispatchEvent(new dom.window.Event('online')));
+    providerPaymentSeen=true;providerApproved=true;
+    await online();
+    assert.match(host.textContent!,/Cobro aprobado; guardando venta/);
+    assert.ok(button('Guardar y seguir'));
+    assert.equal(button('Pago rechazado o cancelado en terminal'),undefined);
+    providerPaymentSeen=false;providerApproved=false;
+    await online();
+    assert.equal(button('Pago rechazado o cancelado en terminal'),undefined);
+    await render('fresh-pending');
     state='pending';
     readerState='terminal_not_active';
     await online();

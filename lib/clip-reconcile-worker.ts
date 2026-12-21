@@ -75,7 +75,7 @@ export class ClipReconcileWorker {
           success=true;
         } else {
           const status=await withDeadline(()=>gateway.status(candidate.requestId,null),{timeoutMs:30_000});
-          success=status.state==='completed' || status.state==='failed' || status.state==='canceled';
+          success=['completed','failed','canceled','retired'].includes(status.state);
         }
       } catch { /* No secrets or raw provider payloads are logged or stored. */ }
       await this.rpc('pos_clip_reconcile_finish',{p_worker:lease,p_request:candidate.requestId,

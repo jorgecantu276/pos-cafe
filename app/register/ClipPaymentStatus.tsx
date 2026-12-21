@@ -24,6 +24,8 @@ export default function ClipPaymentStatus({requestId,total,manualOnly=false,park
   const [terminalReport,setTerminalReport] = useState(false);
   const [canCancelUnclaimed,setCanCancelUnclaimed] = useState(false);
   const [manualReleased,setManualReleased] = useState(false);
+  const [providerPaymentSeen,setProviderPaymentSeen] = useState(false);
+  const [providerApproved,setProviderApproved] = useState(false);
   const [waited,setWaited] = useState(false);
   useEffect(() => { ready.current=onReady; authorize.current=onHandoff; },[onReady,onHandoff]);
 
@@ -46,6 +48,8 @@ export default function ClipPaymentStatus({requestId,total,manualOnly=false,park
         consecutiveFailures = reply.state === 'review' || reply.state === 'dispatching' ? consecutiveFailures + 1 : 0;
         if (reply.state === 'completed') { ready.current(); return; }
         setState(reply.state);
+        setProviderPaymentSeen(previous=>previous || reply.providerPaymentSeen === true);
+        setProviderApproved(reply.providerApproved === true);
         setManualReleased(reply.manualReaderReleased === true);
         setCanCancelUnclaimed(reply.canCancelUnclaimed === true);
         setFailureReason(typeof reply.failureReason === 'string' ? reply.failureReason : '');
@@ -91,7 +95,7 @@ export default function ClipPaymentStatus({requestId,total,manualOnly=false,park
   const canceled = state === 'canceled';
   const confirmBeforeCard = state === 'canceled_before_card_review';
   const needsReview = state === 'review' || (waited && (state === 'pending' || state === 'dispatching'));
-  const askAboutCard = confirmBeforeCard || (terminalReport && needsReview);
+  const askAboutCard = !providerPaymentSeen && (confirmBeforeCard || (terminalReport && needsReview));
   const terminalBusy = state === 'failed' && failureReason === 'terminal_busy';
   const chipUnreadable = failureReason === 'chip_unreadable';
   const terminalUnavailable = failureReason === 'terminal_not_active' || failureReason === 'terminal_status_unavailable';
@@ -132,7 +136,7 @@ export default function ClipPaymentStatus({requestId,total,manualOnly=false,park
     <div className="workspace-dialog-content caja-clip-content">
       <strong className="caja-clip-amount">{new Intl.NumberFormat('es-MX',{style:'currency',currency:'MXN'}).format(total)} <small className="text-lg">MXN</small></strong>
       <p role="status" className="text-base font-semibold">
-        {cashPending ? 'Cobro en efectivo' : manual ? 'Cobro manual' : prepared ? 'Listo para cobrar' : retired ? 'Cobro cerrado' : terminalBusy ? 'La terminal sigue ocupada' : canceled ? 'Pago cancelado' : askAboutCard ? 'Revisa el pago' : canChooseManual ? chipUnreadable ? 'PinPad no leyó el chip' : terminalUnavailable ? 'PinPad no disponible' : 'Sin cobro' : state === 'failed' ? 'Abriendo cobro manual…' : needsReview ? 'Estamos comprobando el pago' : state === 'pending' ? 'Esperando a PinPad…' : 'Revisando pago…'}
+        {cashPending ? 'Cobro en efectivo' : manual ? 'Cobro manual' : prepared ? 'Listo para cobrar' : retired ? 'Cobro cerrado' : terminalBusy ? 'La terminal sigue ocupada' : canceled ? 'Pago cancelado' : askAboutCard ? 'Revisa el pago' : canChooseManual ? chipUnreadable ? 'PinPad no leyó el chip' : terminalUnavailable ? 'PinPad no disponible' : 'Sin cobro' : state === 'failed' ? 'Abriendo cobro manual…' : providerApproved ? 'Cobro aprobado; guardando venta' : needsReview ? 'Estamos comprobando el pago' : state === 'pending' ? 'Esperando a PinPad…' : 'Revisando pago…'}
       </p>
       {cashPending ? <p>{freshCashCollection?'Recibe el importe exacto en pesos y guarda la venta.':'Comprueba si ya recibiste el efectivo antes de volver a cobrar.'}</p> : manual ? <p>{instructions
         ? 'Abre la app Clip y cobra el importe. Confirma aquí cuando Clip muestre Aprobado. Si ya cobraste, revisa Transacciones.'
@@ -144,7 +148,8 @@ export default function ClipPaymentStatus({requestId,total,manualOnly=false,park
         : canceled ? <p>Clip no hizo el cobro.</p>
         : askAboutCard ? <p>{cardPresented ? 'Avisa al encargado. No vuelvas a cobrar este pedido.' : '¿El cliente presentó la tarjeta antes del rechazo o la cancelación?'}</p>
         : canChooseManual ? (terminalUnavailable && <p>Puedes cobrar en la app Clip si la terminal está lista para recibir el pago.</p>)
-        : needsReview ? <>
+        : needsReview || providerPaymentSeen ? <>
+          {providerApproved && <p>Clip confirmó el cobro. Caja recuperará la venta original.</p>}
           <p>{!parked && onReviewLater ? 'No repitas este cobro. Guarda el pedido y sigue con otro.' : 'No repitas este cobro.'}</p>
           <details><summary>Referencia del pago</summary><p className="break-all">pos-{requestId}</p></details>
         </> : state === 'pending' && <p>Para cancelar, hazlo en la terminal.</p>}
@@ -200,10 +205,10 @@ export default function ClipPaymentStatus({requestId,total,manualOnly=false,park
       {!manual && !retired && !canceled && !prepared && state !== 'failed' && (!confirmBeforeCard || cardPresented) &&
         <button type="button" disabled={changing} onClick={() => refresh.current()}>Revisar pago</button>
       }
-      {needsReview && !askAboutCard && <button type="button" disabled={changing} onClick={() => {
+      {needsReview && !askAboutCard && !providerPaymentSeen && <button type="button" disabled={changing} onClick={() => {
         setTerminalReport(true);
       }}>Pago rechazado o cancelado en terminal</button>}
-      {state === 'pending' && canCancelUnclaimed &&
+      {state === 'pending' && canCancelUnclaimed && !providerPaymentSeen &&
         <button type="button" disabled={changing} onClick={()=>void action(cancelUnclaimed)}>Pedir cancelación</button>
       }
       {!parked && onReviewLater && (needsReview || state === 'prepared' || state === 'pending' || state === 'dispatching' || confirmBeforeCard || (manual && (manualReleased || !onReleaseManual))) &&

@@ -88,6 +88,20 @@ test('reactivation backup contract requires revisions and request journals witho
   assert.deepEqual(decryptBusinessArchive(encryptBusinessArchive(archive,key),key),archive);
 });
 
+test('payment observation migration requires the complete durable evidence table in new backups', () => {
+  const key=randomBytes(32),current=structuredClone(archive),state=JSON.parse(current.snapshotJson);
+  const content='-- Synthetic migration 046 contract';
+  Object.assign(current.contract.files,{'migrations/202612220046_clip_provider_observations.sql':{content,sha256:sha256(Buffer.from(content))}});
+  assert.throws(()=>encryptBusinessArchive(current,key),/observaciones de pagos Clip/);
+  const name='cafe_private.clip_provider_observations';
+  state.tables[name]={columns:['request_id','webhook_revision','observation_index','fingerprint','provider_id','terminal_serial','provider_status','outcome','reason','facts','observed_at'].map(name=>({name,type:'text'})),rows:[]};
+  current.snapshotJson=JSON.stringify(state);
+  assert.deepEqual(decryptBusinessArchive(encryptBusinessArchive(current,key),key),current);
+  state.tables[name].columns=state.tables[name].columns.filter((column:{name:string})=>column.name!=='facts');
+  assert.throws(()=>encryptBusinessArchive({...current,snapshotJson:JSON.stringify(state)},key),/observaciones de pagos Clip/);
+  assert.deepEqual(decryptBusinessArchive(encryptBusinessArchive(archive,key),key),archive);
+});
+
 test('daily backups publish verified bytes once per Matamoros day and retain the last good archive after failure', async () => {
   const f = await fixture();
   try {

@@ -21,6 +21,12 @@ function cancellation(change: Record<string, unknown> = {}, attached = true, res
     if (name === 'pos_clip_get') return { data: structuredClone(payment), error: null };
     assert.equal(args.p_provider, provider);
     if (name === 'pos_clip_attach') { payment.provider_id = provider; payment.state = 'pending'; }
+    else if (name === 'pos_clip_record_observation') {
+      const facts=args.p_observation as Record<string,unknown>;
+      if (facts.payment_seen) payment.evidence={...(payment.evidence as object|null),provider_payment_seen:true};
+      if (facts.reader_ended && payment.parked_at && !payment.reader_released_at) payment.reader_released_at=new Date().toISOString();
+      return {data:true,error:null};
+    }
     else if (name === 'pos_clip_release_reader') {
       assert.equal(args.p_serial,config.serial);
       payment.reader_released_at=new Date().toISOString();

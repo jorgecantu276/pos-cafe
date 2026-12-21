@@ -9,11 +9,12 @@ import {handleClipWebhook} from '../supabase/functions/clip-webhook/index';
 
 const request=randomUUID(),actor=randomUUID(),provider='pinpad-'+randomUUID();
 const config={enabled:true,tokenReady:true,token:'TEST_ONLY_FAKE_TOKEN',serial:'TESTSERIAL',webhook:'https://test.invalid/functions/v1/clip-webhook'};
-function harness(options:{lost?:boolean;postStatus?: number;change?:Record<string,unknown>;unavailable?:boolean;readiness?:()=>Response|Promise<Response>;total?:number;markerStalled?:boolean;markerFirstFailure?:boolean}={}) {
+function harness(options:{lost?:boolean;postStatus?: number;change?:Record<string,unknown>;unavailable?:boolean;readiness?:()=>Response|Promise<Response>;total?:number;markerStalled?:boolean;markerFirstFailure?:boolean;lookupOverride?:()=>Response|undefined;replayFailure?:()=>boolean}={}) {
   const total=options.total??50;
-  const payment={request_id:request,actor_id:actor,state:'prepared',provider_id:null as string|null,terminal_serial:'TESTSERIAL',webhook_key:randomUUID(),hints:[] as string[],quote:{total},result:null as unknown,evidence:null as unknown,parked_at:null as string|null,reader_released_at:null as string|null};
+  const payment={request_id:request,actor_id:actor,state:'prepared',provider_id:null as string|null,terminal_serial:'TESTSERIAL',webhook_key:randomUUID(),hints:[] as string[],quote:{total},result:null as unknown,evidence:null as unknown,parked_at:null as string|null,reader_released_at:null as string|null,
+    provider_observation:null as Record<string,unknown>|null,provider_settlement_evidence:null as Record<string,unknown>|null};
   let posts=0,settlements=0,checks=0,claims=0,dispatchFinishes=0,settlementEvidence:unknown;
-  let releases=0;
+  let releases=0,replays=0;
   const db={rpc:async(name:string,args:Record<string,unknown>)=>{
     if(name==='pos_clip_finish_local_dispatch'){dispatchFinishes++;if(options.markerStalled)return new Promise<never>(()=>{});if(options.markerFirstFailure&&dispatchFinishes===1)return {data:null,error:{code:'NETWORK'}};return {data:true,error:null};}
     if((name==='pos_clip_lookup'||name==='pos_clip_note_provider_payment'))return {data:true,error:null};
@@ -26,27 +27,46 @@ function harness(options:{lost?:boolean;postStatus?: number;change?:Record<strin
     }
     if(name==='pos_clip_release_reader'){assert.equal(args.p_provider,provider);assert.equal(args.p_serial,config.serial);releases++;payment.reader_released_at=new Date().toISOString();return {data:true,error:null};}
     if(name==='pos_clip_attach'){payment.provider_id=args.p_provider as string;payment.state='pending';return {data:null,error:null};}
+    if(name==='pos_clip_record_observation'){
+      const facts=args.p_observation as Record<string,unknown>;
+      assert.equal(facts.reference,'pos-'+request);assert.equal(args.p_provider,provider);
+      if(facts.payment_seen)payment.evidence={...(payment.evidence as object|null),provider_payment_seen:true};
+      if(facts.reader_ended && payment.parked_at && !payment.reader_released_at){releases++;payment.reader_released_at=new Date().toISOString();}
+      payment.provider_observation={outcome:args.p_outcome,reason:args.p_reason,paymentSeen:facts.payment_seen,readerEnded:facts.reader_ended};
+      payment.provider_settlement_evidence=args.p_outcome==='approved'?{
+        reference:facts.reference,amount_cents:facts.amount_cents,paid_cents:facts.paid_cents,tip_cents:facts.tip_cents,currency:facts.currency,
+        device:facts.device,transaction:facts.transaction,status:args.p_status,webhook_revision:args.p_revision,
+        ...(facts.loyalty_cents!=null?{transaction_paid_cents:facts.transaction_paid_cents,loyalty_cents:facts.loyalty_cents}:{})
+      }:args.p_reason==='provider_unavailable'?payment.provider_settlement_evidence:null;
+      return {data:true,error:null};
+    }
+    if(name==='pos_clip_replay_approved_observation'){
+      replays++;
+      if(options.replayFailure?.())return {data:null,error:{code:'NETWORK'}};
+      if(!payment.provider_settlement_evidence)return {data:null,error:null};
+      settlements++;settlementEvidence=payment.provider_settlement_evidence;payment.state='completed';payment.result={id:'order',total};return {data:payment.result,error:null};
+    }
     if(name==='pos_clip_settle_checked'){settlements++;settlementEvidence=args.p_evidence;payment.state=args.p_outcome==='completed'?'completed':'failed';payment.result=payment.state==='completed'?{id:'order',total}:null;return {data:payment.result,error:null};}
     assert.fail(`Unexpected RPC ${name}`);
   }} as unknown as Pick<SupabaseClient,'rpc'>;
-  const fetcher:typeof fetch=async(url,options)=>{
-    assert.equal(new Headers(options?.headers).get('Authorization'),'Basic TEST_ONLY_FAKE_TOKEN');
-    assert.equal(options?.redirect,'error');
+  const fetcher:typeof fetch=async(url,init)=>{
+    assert.equal(new Headers(init?.headers).get('Authorization'),'Basic TEST_ONLY_FAKE_TOKEN');
+    assert.equal(init?.redirect,'error');
     if(String(url)==='https://api.payclip.io/f2f/pinpad/v1/devices/status'){
       checks++;
-      assert.equal(options?.method,'GET');
-      assert.equal(options.body,undefined);
+      assert.equal(init?.method,'GET');
+      assert.equal(init.body,undefined);
       return optionsReadiness?.()??Response.json([{serial_number:config.serial,status:'active'}]);
     }
     assert.ok(String(url).startsWith('https://api.payclip.io/f2f/pinpad/v1/payment'));
-    if(options?.method==='POST') {
-      posts++;const body=JSON.parse(options.body as string);
+    if(init?.method==='POST') {
+      posts++;const body=JSON.parse(init.body as string);
       assert.equal(body.amount,total.toFixed(2));assert.equal(body.reference,'pos-'+request);
       assert.equal(body.preferences.is_split_payment_enabled,false);assert.equal(body.preferences.is_tip_enabled,false);
       const callback=new URL(body.webhook_url);assert.equal(callback.searchParams.get('request'),request);assert.equal(callback.searchParams.get('key'),payment.webhook_key);
       return Response.json({pinpad_request_id:provider});
     }
-    return Response.json({pinpad_request_id:provider,reference:'pos-'+request,amount:'50.00',amount_paid:'50.00',tip_amount:'0.00',status:'COMPLETED',
+    return options.lookupOverride?.() ?? Response.json({pinpad_request_id:provider,reference:'pos-'+request,amount:'50.00',amount_paid:'50.00',tip_amount:'0.00',status:'COMPLETED',
       detail:{pages:{total:1,total_results:1},results:[{transaction_id:randomUUID(),status:'approved',currency:'MXN',amount:50,paid_amount:50,tip_amount:0,amount_refunded:0,device:{id:'TESTSERIAL'}}]},...optionsChange});
   };
   const optionsChange=options.change;
@@ -59,7 +79,7 @@ function harness(options:{lost?:boolean;postStatus?: number;change?:Record<strin
     }
     return fetcher(url,init);
   };
-  return {payment,gateway:new ClipGateway(db,config,sending),get posts(){return posts;},get releases(){return releases;},get settlements(){return settlements;},get checks(){return checks;},get claims(){return claims;},get dispatchFinishes(){return dispatchFinishes;},get settlementEvidence(){return settlementEvidence;}};
+  return {payment,gateway:new ClipGateway(db,config,sending),get posts(){return posts;},get releases(){return releases;},get replays(){return replays;},get settlements(){return settlements;},get checks(){return checks;},get claims(){return claims;},get dispatchFinishes(){return dispatchFinishes;},get settlementEvidence(){return settlementEvidence;}};
 }
 test('CLIP placeholder/configuration cannot enable charges or expose the token to UI flags',()=>{
   const env={POS_CLIP_ENABLED:'1',POS_CLIP_TOKEN:'REPLACE_WITH_CLIP_BASIC_TOKEN',POS_CLIP_SERIAL:'TESTSERIAL',NEXT_PUBLIC_SUPABASE_URL:'https://test-project.supabase.co',SUPABASE_SERVICE_ROLE_KEY:'test'};
@@ -241,6 +261,30 @@ test('a full $225 approval with loyalty not allowed settles the original attempt
   assert.equal(h.posts,0);assert.equal(h.settlements,1);
   assert.equal((h.settlementEvidence as Record<string,unknown>).paid_cents,22500);
   assert.equal((h.settlementEvidence as Record<string,unknown>).loyalty_cents,undefined);
+});
+test('a durable approval survives settlement outage and transient provider outage without a second charge',async()=>{
+  let settlementUnavailable=true,providerUnavailable=false;
+  const h=harness({replayFailure:()=>settlementUnavailable,lookupOverride:()=>providerUnavailable?new Response('',{status:503}):undefined});
+  h.payment.state='pending';h.payment.provider_id=provider;
+  const pending=await h.gateway.status(request,actor);
+  assert.equal(pending.state,'review');assert.equal(pending.providerApproved,true);
+  assert.ok(h.payment.provider_settlement_evidence);assert.equal(h.settlements,0);assert.equal(h.replays,1);
+  providerUnavailable=true;settlementUnavailable=false;
+  assert.equal((await h.gateway.status(request,actor)).state,'completed');
+  assert.equal((await h.gateway.status(request,actor)).state,'completed');
+  assert.equal(h.replays,2);assert.equal(h.settlements,1);assert.equal(h.posts,0);
+});
+test('authorization, missing intent and malformed authenticated evidence never replay a previous approval',async()=>{
+  for (const response of [()=>new Response('',{status:401}),()=>new Response('',{status:403}),()=>new Response('',{status:404}),
+    ()=>Response.json({pinpad_request_id:provider,reference:'pos-'+request,amount:'50.00',status:'APPROVED'}),()=>new Response('invalid',{status:200})]) {
+    let settlementUnavailable=true,changed=false;
+    const h=harness({replayFailure:()=>settlementUnavailable,lookupOverride:()=>changed?response():undefined});
+    h.payment.state='pending';h.payment.provider_id=provider;
+    assert.equal((await h.gateway.status(request,actor)).state,'review');
+    changed=true;settlementUnavailable=false;
+    assert.notEqual((await h.gateway.status(request,actor)).state,'completed');
+    assert.equal(h.replays,1);assert.equal(h.settlements,0);assert.equal(h.posts,0);
+  }
 });
 test('not allowed loyalty never permits contradictory points or an underpaid card',async()=>{
   for (const [paid,loyalty] of [[225,{apply:'not_allowed',amount:1}],[225,{apply:'not_allowed',spent_points:1}],

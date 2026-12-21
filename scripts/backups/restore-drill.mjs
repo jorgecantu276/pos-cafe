@@ -10,6 +10,7 @@ import {root,run} from '../staging/runtime.mjs';
 import {seedQualityMenu} from '../quality/menu-fixture.mjs';
 import {decryptBusinessArchive} from '../../lib/business-backup-format.mjs';
 import {runBusinessBackup} from '../../lib/business-backup-server.ts';
+import {ClipGateway} from '../../lib/clip-server.ts';
 import {restoreBusinessArchive,restoreTarget} from './restore-business.mjs';
 
 let source,target,restoreDb;const clients=[];
@@ -43,12 +44,32 @@ try{
     payment_method:'efectivo',tender_mxn:100,tender_usd:0,customer_id:customer.id,order_type:'Para Llevar',order_note:'Respaldo sintético',pager_number:30};
   const request=randomUUID(),sale=ok(await cashier.rpc('pos_checkout',{p_request:request,p_payload:payload}));
   const phone=ok(await cashier.rpc('pos_phone_save',{p_request:randomUUID(),p_payload:{items:payload.items,expected_total:payload.expected_total,contact_name:'Pedido restaurado',contact_phone:'8681112234',customer_id:customer.id,order_type:'Para Llevar',order_note:'Reservado'}}));
+  // Simulate power loss between the provider's authenticated approval and the
+  // checked sale transaction. Archive the normalized evidence, not card data.
+  const clipRequest=randomUUID(),provider='pinpad-'+randomUUID(),transaction=randomUUID(),serial='TESTSERIAL';
+  const clipTotal=Number(product.price);
+  ok(await cashier.rpc('pos_clip_prepare',{p_request:clipRequest,p_payload:{...payload,payment_method:'tarjeta',tender_mxn:0,tender_usd:0,pager_number:29}}));
+  check('Synthetic Clip request claims its reader once',ok(await source.service.rpc('pos_clip_claim',{p_request:clipRequest,p_actor:actors.cashier.id,p_terminal:serial})).claimed,true);
+  ok(await source.service.rpc('pos_clip_attach',{p_request:clipRequest,p_actor:actors.cashier.id,p_provider:provider}));
+  ok(await source.service.rpc('pos_clip_finish_local_dispatch',{p_request:clipRequest,p_actor:actors.cashier.id}));
+  const clipConfig={enabled:true,tokenReady:true,token:'synthetic-only',serial,webhook:'https://fixture.invalid'};
+  const beforeCrash=new ClipGateway({rpc:(name,args)=>name==='pos_clip_replay_approved_observation'
+    ? Promise.resolve({data:null,error:{code:'SIMULATED_DB_UNAVAILABLE'}}) : source.service.rpc(name,args)},clipConfig,async(_url,init)=>{
+    assert.equal(init?.method,'GET');
+    return Response.json({pinpad_request_id:provider,reference:`pos-${clipRequest}`,amount:clipTotal.toFixed(2),amount_paid:clipTotal.toFixed(2),status:'APPROVED',
+      detail:{pages:{total:1,total_results:1},results:[{transaction_id:transaction,amount:clipTotal,paid_amount:clipTotal,tip_amount:0,amount_refunded:0,
+        currency:'MXN',status:'approved',device:{id:serial},metadata:{pinpad_request_id:provider},payment_method:{card:{loyalty:{apply:'not_allowed'}}}}]}});
+  });
+  check('Gateway retains verified approval when the sale transaction is interrupted',(await beforeCrash.status(clipRequest,actors.cashier.id)).providerApproved,true);
+  check('Verified approval is durable before sale settlement',ok(await source.service.rpc('pos_clip_get',{p_request:clipRequest,p_actor:actors.cashier.id})).provider_settlement_evidence.transaction,transaction);
+  check('Unsettled captured order can be parked without creating a second charge',ok(await cashier.rpc('pos_clip_park',{p_request:clipRequest})),true);
   const backupConfig={directory:path.join(directory,'archives'),keyFile:path.join(directory,'private','recovery.key'),contractDirectory:path.join(root,'supabase'),
     releaseCommit:(await run('git',['rev-parse','HEAD'])).trim(),url:source.config.api,serviceKey:source.config.service};
   const status=await runBusinessBackup(true,{config:()=>backupConfig});assert.ok(status.lastSuccess&&!status.lastError);
   const archiveFile=path.join(backupConfig.directory,status.lastSuccess.filename);
   const archive=decryptBusinessArchive(await readFile(archiveFile),await readFile(backupConfig.keyFile));
   check('Actual encrypted backup includes phone and inventory state',Object.keys(JSON.parse(archive.snapshotJson).tables).includes('public.pos_phone_orders'),true);
+  check('Actual encrypted backup includes the unfulfilled provider approval',JSON.parse(archive.snapshotJson).tables['cafe_private.clip_provider_observations'].rows.some(row=>row.request_id===clipRequest),true);
   const sourceBefore=(await source.service.rpc('pos_business_backup')).data;
 
   // Provision the same Auth/provider/schema through its normal migrations. A
@@ -87,11 +108,21 @@ try{
   const recoveredAdmin=await login(target.config,actors.admin),recoveredCashier=await login(target.config,actors.cashier);
   check('Original staff credentials and roles authenticate',ok(await recoveredAdmin.rpc('pos_drawer_status')).active.cashier_id,actors.cashier.id);
   check('Existing sale replay returns identical receipt',ok(await recoveredCashier.rpc('pos_checkout',{p_request:request,p_payload:payload})),sale);
+  const replayArgs={p_request:clipRequest,p_actor:actors.cashier.id,p_provider:provider,p_revision:0};
+  const archivedApproval=ok(await target.service.rpc('pos_clip_get',{p_request:clipRequest,p_actor:actors.cashier.id}));
+  check('Restored approval retains transaction identity',archivedApproval.provider_settlement_evidence.transaction,transaction);
+  const afterRestore=new ClipGateway(target.service,clipConfig,async(_url,init)=>{
+    assert.equal(init?.method,'GET');return new Response('',{status:503});
+  });
+  const recoveredClip=await afterRestore.status(clipRequest,actors.cashier.id);
+  check('Restored gateway settles the original verified approval during provider outage',recoveredClip.state,'completed');
+  ok(await target.service.rpc('pos_clip_replay_approved_observation',replayArgs));
+  check('Restored approval settles once without contacting a provider',Number((await target.db.query('select count(*) n from public.orders where request_id=$1',[clipRequest])).rows[0].n),1);
   const held=ok(await recoveredCashier.rpc('pos_phone_get',{p_id:phone.id}));check('Pending phone survives with its accepted quote',held.snapshot,phone.snapshot);
   const pickup={...payload,pager_number:null,phone_order_id:held.id,phone_order_revision:held.revision};
   const paid=ok(await recoveredCashier.rpc('pos_checkout',{p_request:randomUUID(),p_payload:pickup}));
   check('Recovered phone can be paid once',paid.phone_order_id,held.id);
-  check('Restored stock deducts accepted phone exactly once',(await target.db.query('select quantity from pos_inventory_items where product_id=$1',[product.id])).rows[0].quantity,10);
+  check('Restored stock deducts accepted phone and recovered card sale exactly once',(await target.db.query('select quantity from pos_inventory_items where product_id=$1',[product.id])).rows[0].quantity,9);
   const next=ok(await recoveredCashier.rpc('pos_checkout',{p_request:randomUUID(),p_payload:payload}));
   check('New sale has a distinct increasing folio',Number(next.ticket_number)>Number(paid.ticket_number)&&next.id!==sale.id,true);
   const summary=ok(await recoveredCashier.rpc('pos_shift_summary',{p_register:register.id}));

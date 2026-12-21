@@ -2,6 +2,9 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { withDeadline } from './request-deadline';
 import { AccessError } from './user-management';
 import { clipSettings } from './clip-config';
+import { classifyClipProviderEvidence, clipCents, type ClipProviderEvidence } from './clip-provider-evidence';
+
+export { clipCents } from './clip-provider-evidence';
 
 type Client = Pick<SupabaseClient, 'rpc'>;
 const readinessMessages = {
@@ -27,23 +30,14 @@ type Payment = {
   reader_released_at?: string | null;
   reader_release_status?: string | null;
   evidence?: { preflight_failure?: ReadinessFailure; resolution?: string; provider_payment_seen?: boolean; verified_refund?: unknown; status?: string; provider_rejection_code?: string; late_webhook?: boolean; provider_recheck?: boolean; transaction_paid_cents?: number; loyalty_cents?: number } | null;
+  provider_observation?: {outcome:'approved'|'no_charge'|'reversed'|'pending'|'review';reason:string;paymentSeen:boolean;readerEnded:boolean;observedRevision:number;observedAt:string;status:string|null}|null;
+  provider_settlement_evidence?: Record<string,unknown>|null;
 };
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export class ClipNotSent extends AccessError {
   constructor() { super('El pedido cambió o contiene datos inválidos. Revisa el pedido antes de enviar a CLIP.',409); }
 }
 export const clipProviderId = (value: unknown): value is string => typeof value === 'string' && /^pinpad-[A-Za-z0-9-]{8,100}$/.test(value);
-export function clipCents(value: unknown): number {
-  if (!['string','number'].includes(typeof value) || !/^\d{1,8}(?:\.\d{1,2})?$/.test(String(value))) throw Error('Importe CLIP inválido');
-  const amount = Math.round(Number(value) * 100);
-  if (!Number.isSafeInteger(amount)) throw Error('Importe CLIP inválido');
-  return amount;
-}
-function noLoyaltyRedemption(loyalty: {apply?:unknown;amount?:unknown;spent_points?:unknown}|null|undefined): boolean {
-  return loyalty==null || ((loyalty.apply==='false' || loyalty.apply===false || loyalty.apply==='not_allowed')
-    && (loyalty.amount==null || clipCents(loyalty.amount)===0)
-    && (loyalty.spent_points==null || loyalty.spent_points===0));
-}
 export async function clipRpc(client: Client, name: string, args: Record<string, unknown>) {
   const { data, error } = await withDeadline(() => client.rpc(name, args));
   if (error?.code === 'PCL01' && (name === 'pos_clip_prepare' || name === 'pos_clip_prepare_manual')) throw new ClipNotSent();
@@ -125,11 +119,17 @@ export class ClipGateway {
     const canceled = p.state === 'failed' && p.evidence?.status === 'CANCELED';
     const state = recoveredSale ? 'completed' : retired ? 'retired' : p.cash_collection_started ? 'cash_pending' : p.manual_started ? 'manual_pending' : canceled ? 'canceled' : review ?? p.state;
     const preflightFailure = p.evidence?.preflight_failure;
+    const activeObservation = ['pending','dispatching','review'].includes(state) ? p.provider_observation : null;
+    const providerApproved = activeObservation?.outcome === 'approved' || (Boolean(activeObservation) && Boolean(p.provider_settlement_evidence));
+    const providerPaymentSeen = activeObservation?.paymentSeen === true || (['pending','dispatching','review'].includes(state) && p.evidence?.provider_payment_seen === true);
     const chipUnreadable = (state === 'failed' || state === 'manual_pending')
       && p.evidence?.provider_rejection_code === chipReadRejection;
     return { requestId:p.request_id, state, manualReaderReleased,
       ...(p.parked_at ? {parked:true} : {}),
       ...(state === 'completed' ? {order:p.result} : {}),
+      ...(providerPaymentSeen ? {providerPaymentSeen:true} : {}),
+      ...(providerApproved ? {providerApproved:true} : {}),
+      ...(activeObservation ? {providerReviewReason:activeObservation.reason,readerEnded:activeObservation.readerEnded} : {}),
       ...(chipUnreadable ? {failureReason:'chip_unreadable'} : preflightFailure === 'terminal_busy' ? {failureReason:'terminal_busy'} : {}),
       message: recoveredSale ? 'Pago registrado. Venta guardada.' :
         state === 'retired' ? 'El responsable confirmó con Clip que este intento no cobró.' :
@@ -137,6 +137,7 @@ export class ClipGateway {
         state === 'canceled_before_card_review' ? 'Clip reportó la cancelación. Confirma si cancelaste antes de pasar la tarjeta.' :
         state === 'manual_pending' ? 'Comprueba el comprobante en la terminal antes de registrar el pago manual.' :
         state === 'completed' ? 'Pago aprobado. Venta guardada.' :
+        providerApproved ? 'Clip confirmó el cobro. Caja está guardando la venta. No vuelvas a cobrar.' :
         chipUnreadable ? 'PinPad no pudo leer el chip. Este intento no cobró.' :
         state === 'failed' ? (preflightFailure && readinessMessages[preflightFailure]) || 'CLIP no cobró. Puedes volver al pedido.' :
         review || (state === 'dispatching' && !p.provider_id) ? 'El pago sigue sin confirmar. No vuelvas a cobrar; avisa al responsable.' : 'Esperando el pago en CLIP. No vuelvas a cobrar.' };
@@ -216,86 +217,62 @@ export class ClipGateway {
     }
     return this.status(request, actor);
   }
-  private matchesIntent(data: Record<string, unknown>, p: Payment, id: string) {
-    const detail = data.detail as {results?:Record<string,unknown>[]} | undefined;
-    const results = detail?.results;
-    return data.pinpad_request_id === id && data.reference === `pos-${p.request_id}`
-      && clipCents(data.amount) === clipCents(p.quote.total)
-      && (data.serial_number_pos == null || data.serial_number_pos === p.terminal_serial)
-      && (!Array.isArray(results) || results.every(row => {
-        const serial = (row?.device as {id?:unknown}|undefined)?.id;
-        const intent = (row?.metadata as {pinpad_request_id?:unknown}|undefined)?.pinpad_request_id;
-        return row && (serial == null || serial === p.terminal_serial) && (intent == null || intent === id);
-      }));
+  private classify(p: Payment, id: string, data: unknown): ClipProviderEvidence {
+    return classifyClipProviderEvidence(data, {
+      requestId:p.request_id,providerId:id,storedProviderId:p.provider_id,terminalSerial:p.terminal_serial,
+      expectedCents:clipCents(p.quote.total),webhookRevision:p.late_webhook_revision ?? 0,
+      providerPaymentSeen:p.evidence?.provider_payment_seen,
+    });
   }
-  private approvedEvidence(data:Record<string,unknown>,p:Payment,id:string) {
-    const detail=data.detail as {pages?:{total_results?:number;total?:number};results?:Record<string,unknown>[]} | undefined;
-    const results=detail?.results;
-    if (!this.matchesIntent(data,p,id) || !['COMPLETED','APPROVED'].includes(String(data.status))
-      || !Array.isArray(results) || results.length!==1 || detail?.pages?.total_results!==1 || detail.pages.total!==1) return null;
-    const transaction=results[0], device=transaction.device as {id?:string}|undefined;
-    const paid=clipCents(data.amount_paid), tip=clipCents(data.tip_amount ?? transaction.tip_amount);
-    if (paid!==clipCents(p.quote.total) || tip!==0 || clipCents(data.amount_refunded ?? 0)!==0
-      || [data.paid_amount,data.captured_amount,data.amount_captured].some(value=>value!=null && clipCents(value)!==paid)) return null;
-    const loyalty=(transaction.payment_method as {card?:{loyalty?:{apply?:unknown;spent_points?:unknown;amount?:unknown}}}|undefined)?.card?.loyalty;
-    const transactionPaid=clipCents(transaction.paid_amount);
-    const pointsAmount=transactionPaid!==paid && loyalty?.apply==='true' && typeof loyalty.spent_points==='number'
-      && Number.isSafeInteger(loyalty.spent_points) && loyalty.spent_points>0 ? clipCents(loyalty.amount) : 0;
-    const paidWithPoints=transactionPaid>0 && pointsAmount>0 && transactionPaid+pointsAmount===paid;
-    if ((transactionPaid===paid && !noLoyaltyRedemption(loyalty))
-      || [transaction.amount_paid,transaction.captured_amount,transaction.amount_captured].some(value=>value!=null && clipCents(value)!==transactionPaid)
-      || transaction.status!=='approved' || transaction.currency!=='MXN' || device?.id!==p.terminal_serial
-      || clipCents(transaction.amount)!==paid || (transactionPaid!==paid && !paidWithPoints)
-      || clipCents(transaction.tip_amount)!==0 || clipCents(transaction.amount_refunded)!==0 || !uuid.test(String(transaction.transaction_id))) return null;
-    return {reference:data.reference,amount_cents:clipCents(data.amount),paid_cents:paid,tip_cents:tip,
-      currency:'MXN',device:p.terminal_serial,status:data.status,transaction:transaction.transaction_id,
-      webhook_revision:p.late_webhook_revision ?? 0,...(paidWithPoints ? {transaction_paid_cents:transactionPaid,loyalty_cents:pointsAmount} : {})};
+  private async persistObservation(p: Payment, id: string, observation: ClipProviderEvidence) {
+    const outcome = observation.kind==='approved' ? 'approved' : observation.kind==='refunded' ? 'reversed'
+      : observation.kind==='pending' ? 'pending'
+      : observation.kind==='canceled' && (observation.proof==='complete_zero_detail'||observation.proof==='sparse_chip') ? 'no_charge' : 'review';
+    // A narrow, normalized observation is durable before either settlement or
+    // reader release. A later worker may use the same request, but cannot turn
+    // an unsupported response into a new charge or financial conclusion.
+    const facts = {
+      reference:`pos-${p.request_id}`,identity_verified:observation.matchesIntent,reference_matched:observation.referenceMatched,
+      payment_seen:observation.paymentEvidence,reader_ended:observation.readerEnded,
+      ...(observation.readerProof ? {proof_kind:observation.readerProof} : {}),
+      ...(observation.matchesIntent ? {amount_cents:clipCents(p.quote.total),device:p.terminal_serial} : {}),
+      ...(observation.kind==='approved' ? {currency:'MXN',paid_cents:observation.evidence.paid_cents,tip_cents:0,
+        transaction:observation.evidence.transaction,...(observation.loyaltyCents>0 ? {transaction_paid_cents:observation.cardCents,loyalty_cents:observation.loyaltyCents} : {})} : {}),
+      ...(observation.kind==='refunded' ? {currency:'MXN',refunded_cents:observation.evidence.refunded_cents,transaction:observation.evidence.transaction,
+        ...(observation.evidence.provider_reversal_code ? {provider_reversal_code:observation.evidence.provider_reversal_code} : {})} : {}),
+      ...(observation.kind==='canceled' ? {financial_proof:observation.proof,currency:'MXN',paid_cents:0,tip_cents:0} : {}),
+    };
+    const saved=await clipRpc(this.db,'pos_clip_record_observation',{
+      ...this.args(p),p_provider:id,p_serial:p.terminal_serial,p_status:observation.status,
+      p_revision:p.late_webhook_revision??0,p_outcome:outcome,p_reason:observation.reason,p_observation:facts,
+    });
+    if (saved!==true) throw Error('Provider observation changed');
   }
   async cancelUnclaimed(request: string, actor: string) {
     return this.status(request,actor,undefined,false,undefined,false,true);
   }
-
-  private fullRefundEvidence(p:Payment,id:string,data:Record<string,unknown>) {
-      const detail = data.detail as {pages?:{total_results?:number;total?:number};results?:Record<string,unknown>[]} | undefined;
-      const results=detail?.results;
-      if (this.matchesIntent(data,p,id)
-        && detail?.pages?.total===1 && detail.pages.total_results===1 && results?.length===1) {
-        const tx=results[0], expected=clipCents(p.quote.total);
-        const device=(tx.device as {id?:unknown}|undefined)?.id;
-        const loyalty=(tx.payment_method as {card?:{loyalty?:{apply?:unknown;amount?:unknown;spent_points?:unknown}}}|undefined)?.card?.loyalty;
-        const declaredRefund = device===p.terminal_serial
-          && ['COMPLETED','APPROVED','REFUNDED'].includes(String(data.status))
-          && ['approved','refunded'].includes(String(tx.status))
-          && clipCents(data.amount_paid)===expected;
-        // Clip reports a chip reversal with a zero net payment at the PinPad
-        // level. Its transaction can omit the device, but must bind to this
-        // exact PinPad request and include the completed reversal.
-        const refund = Array.isArray(tx.refunds) && tx.refunds.length===1 ? tx.refunds[0] : null;
-        const chipReversal = data.status==='REJECTED' && tx.status==='refunded'
-          && (tx.status_detail as {code?:unknown}|undefined)?.code==='RE-REF02'
-          && (tx.metadata as {pinpad_request_id?:unknown}|undefined)?.pinpad_request_id===id
-          && (tx.device==null || device===p.terminal_serial)
-          && (data.is_split_payment_enabled==null || data.is_split_payment_enabled===false)
-          && (data.is_retry_enabled==null || data.is_retry_enabled===false)
-          && clipCents(data.amount_paid)===0
-          && refund?.type==='total' && refund.status==='refunded' && refund.reversal_initiator==='CD'
-          && clipCents(refund.amount)===expected;
-        if (expected>0 && p.terminal_serial && tx.currency==='MXN'
-          && (declaredRefund || chipReversal) && clipCents(tx.paid_amount)===expected
-          && [data.paid_amount,data.captured_amount,data.amount_captured,tx.amount_paid,tx.captured_amount,tx.amount_captured]
-            .every(value=>value==null || clipCents(value)===expected)
-          && (data.tip_amount==null || clipCents(data.tip_amount)===0)
-          && noLoyaltyRedemption(loyalty)
-          && uuid.test(String(tx.transaction_id)) && clipCents(tx.amount)===expected
-          && clipCents(tx.amount_refunded)===expected && clipCents(tx.tip_amount)===0
-          && (data.amount_refunded==null || clipCents(data.amount_refunded)===expected)) {
-          return {reference:data.reference,device:p.terminal_serial,currency:tx.currency,transaction:tx.transaction_id,refunded_cents:expected,
-            ...(chipReversal ? {provider_reversal_code:'RE-REF02'} : {})};
-        }
-      }
-      return null;
+  private async retryObservedApproval(p: Payment, id: string, actor: string|null) {
+    if (p.provider_id!==id || !p.provider_settlement_evidence || p.manual_started || p.cash_collection_started) return null;
+    // The database rechecks the latest immutable approval, revision, provider
+    // and collection state under the settlement locks. A JavaScript snapshot
+    // alone is not sufficient to replay a financial transition.
+    try {
+      const receipt=await clipRpc(this.db,'pos_clip_replay_approved_observation',{
+        ...this.args(p),p_provider:id,p_revision:p.late_webhook_revision??0,
+      });
+      return receipt ? this.publicState(await this.read(p.request_id,actor)) : null;
+    } catch { return null; }
   }
-
+  private async recordUnavailable(p: Payment,id:string,reason:'provider_unavailable'|'provider_http_error') {
+    if (p.provider_id!==id) return;
+    try {
+      await clipRpc(this.db,'pos_clip_record_observation',{
+        ...this.args(p),p_provider:id,p_serial:p.terminal_serial,p_status:null,p_revision:p.late_webhook_revision??0,
+        p_outcome:'review',p_reason:reason,p_observation:{reference:`pos-${p.request_id}`,identity_verified:false,
+          reference_matched:false,payment_seen:false,reader_ended:false},
+      });
+    } catch { /* No transport failure can authorize a financial change. */ }
+  }
   async reviewLateNotification(request: string, admin: string|null) {
     const p = await this.read(request, null);
     if (!(p.evidence?.late_webhook || p.evidence?.provider_recheck) || !['failed','completed'].includes(p.state) || !Number.isSafeInteger(p.late_webhook_revision))
@@ -303,60 +280,42 @@ export class ClipGateway {
     const id = p.provider_id ?? (p.hints.length === 1 ? p.hints[0] : null);
     if (!id || !clipProviderId(id)) throw new AccessError('No se identificó el intento de Clip. Solicita ayuda a Clip.',409);
     try {
-      const {response,data} = await this.provider(`payment?pinpadRequestId=${encodeURIComponent(id)}`);
-      const detail = data.detail as {pages?:{total_results?:number;total?:number};results?:Record<string,unknown>[]} | undefined;
-      const results = detail?.results;
-      const refund=response.ok && p.state==='failed' ? this.fullRefundEvidence(p,id,data) : null;
-      if (refund && await clipRpc(this.db,'pos_clip_record_verified_refund',{p_request:request,p_provider:id,
-        p_revision:p.late_webhook_revision,p_admin:admin,p_evidence:refund})) return {message:'Clip confirmó el reembolso completo.'};
-      if (p.state==='failed' && response.ok && ['COMPLETED','APPROVED'].includes(String(data.status))) {
-        const evidence=this.approvedEvidence(data,p,id);
-        if (!evidence) throw Error('Unconfirmed');
+      let lookup: Awaited<ReturnType<ClipGateway['requestProvider']>>;
+      try { lookup=await this.requestProvider(`payment?pinpadRequestId=${encodeURIComponent(id)}`,'GET',undefined,10_000); }
+      catch { await this.recordUnavailable(p,id,'provider_unavailable'); throw Error('Unconfirmed'); }
+      const {response,data}=lookup;
+      if (!response.ok) {
+        await this.recordUnavailable(p,id,([408,429].includes(response.status)||response.status>=500)?'provider_unavailable':'provider_http_error');
+        throw Error('Unconfirmed');
+      }
+      const observation=this.classify(p,id,data);
+      if (observation.referenceMatched || p.provider_id===id) await this.persistObservation(p,id,observation);
+      if (p.state==='failed' && observation.kind==='refunded'
+        && await clipRpc(this.db,'pos_clip_record_verified_refund',{p_request:request,p_provider:id,
+          p_revision:p.late_webhook_revision,p_admin:admin,p_evidence:observation.evidence})) return {message:'Clip confirmó el reembolso completo.'};
+      if (p.state==='failed' && observation.kind==='approved') {
         const recovered=await clipRpc(this.db,'pos_clip_recover_failed_approval',{p_request:request,p_provider:id,
-          p_revision:p.late_webhook_revision,p_evidence:evidence,p_admin:admin});
+          p_revision:p.late_webhook_revision,p_evidence:observation.evidence,p_admin:admin});
         if (recovered==='duplicate_review') return {message:'Clip confirmó un cobro que requiere revisión.'};
         if (recovered!=='saved') throw Error('Requires review');
         return {message:'Clip confirmó el pago original y Caja guardó la venta.'};
       }
-      if (p.state === 'completed') {
-        const tx = Array.isArray(results) && results.length === 1 ? results[0] : undefined;
-        const device = tx?.device as {id?:unknown} | undefined;
-        const loyalty = (tx?.payment_method as {card?:{loyalty?:{apply?:unknown;amount?:unknown;spent_points?:unknown}}} | undefined)?.card?.loyalty;
-        const recordedCardAmount = p.evidence.transaction_paid_cents ?? clipCents(p.quote.total);
-        if (!response.ok || !this.matchesIntent(data,p,id) || !['COMPLETED','APPROVED'].includes(String(data.status))
-          || clipCents(data.amount_paid) !== clipCents(p.quote.total) || !tx || detail?.pages?.total !== 1 || detail.pages.total_results !== 1
-          || clipCents(data.tip_amount ?? 0) !== 0 || clipCents(data.amount_refunded ?? 0) !== 0
-          || tx.status !== 'approved' || tx.currency !== 'MXN' || device?.id !== p.terminal_serial
-          || !p.provider_transaction || tx.transaction_id !== p.provider_transaction
-          || clipCents(tx.amount) !== clipCents(p.quote.total) || clipCents(tx.paid_amount) !== recordedCardAmount
-          || clipCents(tx.tip_amount) !== 0 || clipCents(tx.amount_refunded) !== 0
-          || [tx.amount_paid,tx.captured_amount,tx.amount_captured].some(value => value != null && clipCents(value) !== recordedCardAmount)
-          || (p.evidence.loyalty_cents != null && (loyalty?.apply !== 'true' || clipCents(loyalty.amount) !== p.evidence.loyalty_cents
-            || typeof loyalty.spent_points !== 'number' || !Number.isSafeInteger(loyalty.spent_points) || loyalty.spent_points <= 0))
-          || (p.evidence.loyalty_cents == null && !noLoyaltyRedemption(loyalty)))
-          throw Error('Changed');
+      if (p.state==='completed') {
+        if (observation.kind!=='approved' || !p.provider_transaction || observation.evidence.transaction!==p.provider_transaction
+          || observation.cardCents!==(p.evidence.transaction_paid_cents??clipCents(p.quote.total))
+          || observation.loyaltyCents!==(p.evidence.loyalty_cents??0)) throw Error('Changed');
         const cleared = await clipRpc(this.db,'pos_clip_clear_completed_update',{p_request:request,p_provider:id,
           p_transaction:p.provider_transaction,p_revision:p.late_webhook_revision,p_admin:admin});
         if (!cleared) throw Error('Changed');
         return {message:'Clip confirmó la misma venta. El aviso quedó revisado.'};
       }
-      if (!response.ok || !this.matchesIntent(data,p,id) || data.serial_number_pos !== p.terminal_serial || !['CANCELED','REJECTED'].includes(String(data.status))
-        || data.transaction_id != null || data.receipt_no != null || data.receipt_number != null
-        || data.is_split_payment_enabled === true || data.is_retry_enabled === true
-        || [data.amount_paid,data.paid_amount,data.captured_amount,data.amount_captured,data.amount_refunded,data.tip_amount]
-          .some(value => clipCents(value ?? 0) !== 0)
-        || !Array.isArray(results) || detail?.pages?.total_results !== results.length
-        || !(detail.pages.total === 1 || (detail.pages.total === 0 && results.length === 0))
-        || !results.every(r => typeof r.status === 'string' && ['canceled','rejected','declined'].includes(r.status.toLowerCase())
-          && clipCents(r.paid_amount) === 0 && [r.amount_paid,r.captured_amount,r.amount_captured,r.tip_amount,r.amount_refunded]
-            .every(value => clipCents(value ?? 0) === 0)))
-        throw Error('Unconfirmed');
-      const cleared = await clipRpc(this.db,'pos_clip_clear_late_webhook',{p_request:request,p_provider:id,p_revision:p.late_webhook_revision,p_admin:admin});
+      if (!observation.lateNoChargeEligible) throw Error('Unconfirmed');
+      const cleared = await clipRpc(this.db,'pos_clip_clear_late_webhook',{p_request:request,p_provider:id,
+        p_revision:p.late_webhook_revision,p_admin:admin});
       if (!cleared) throw Error('Changed');
       return {message:'Clip confirmó que ese intento terminó sin cargo. El aviso quedó revisado.'};
     } catch { throw new AccessError('No se pudo confirmar el estado de este pago con Clip, o llegó otra actualización. No vuelvas a cobrar; concilia con Clip.',409); }
   }
-
   async status(request: string, actor: string | null, candidate?: string, confirmedBeforeCard = false,
     support?: { admin: string; confirmation: string }, terminalCanceledByStaff = false, requestCancellation = false) {
     let p = await this.read(request, actor);
@@ -383,161 +342,105 @@ export class ClipGateway {
     if (['completed','failed','prepared'].includes(p.state)) return this.publicState(p);
     const request = p.request_id;
     const webhookRevision = p.late_webhook_revision ?? 0;
+    const canReplay=!confirmedBeforeCard && !support && !canceledBeforeDelivery && !terminalCanceledByStaff && !requestCancellation;
     let providerSilent = ids.length === 0;
     for (const id of ids) {
       if (!clipProviderId(id)) continue;
       let lookup: Awaited<ReturnType<ClipGateway['requestProvider']>>;
       try { lookup = await this.requestProvider(`payment?pinpadRequestId=${encodeURIComponent(id)}`,'GET',undefined,10_000); }
-      catch { providerSilent = true; continue; }
-      const { response } = lookup;
-      if (!response.ok) {
-        providerSilent = [401,403,404,408,429].includes(response.status) || response.status >= 500;
+      catch {
+        providerSilent = true;
+        if (canReplay && this.config.tokenReady) {
+          const replayed=await this.retryObservedApproval(p,id,actor);
+          if (replayed) return replayed;
+        }
+        await this.recordUnavailable(p,id,'provider_unavailable');
         continue;
       }
-      if (!lookup.data || typeof lookup.data !== 'object' || Array.isArray(lookup.data)) continue;
-      const data = lookup.data as Record<string, unknown>;
-      if (data.pinpad_request_id !== id || data.reference !== `pos-${request}`) continue;
-      const detail = data.detail as {pages?:{total_results?:number;total?:number};results?:Record<string,unknown>[]} | undefined;
-      const results = detail?.results;
-      const paymentEvidence = ['COMPLETED','APPROVED'].includes(String(data.status)) ||
-        [data.amount_paid,data.paid_amount,data.captured_amount,data.amount_captured,data.amount_refunded].some(amount => Number(amount)>0) ||
-        (Array.isArray(results) && results.some(transaction =>
-          String(transaction?.status).toLowerCase()==='approved' || [transaction?.paid_amount,transaction?.amount_paid,
-            transaction?.captured_amount,transaction?.amount_captured,transaction?.amount_refunded].some(amount=>Number(amount)>0)));
-      if (paymentEvidence) await clipRpc(this.db,'pos_clip_note_provider_payment',{...this.args(p),p_provider:id});
+      if (!lookup.response.ok) {
+        providerSilent = [401,403,404,408,429].includes(lookup.response.status) || lookup.response.status >= 500;
+        if (canReplay && ([408,429].includes(lookup.response.status)||lookup.response.status>=500)) {
+          const replayed=await this.retryObservedApproval(p,id,actor);
+          if (replayed) return replayed;
+        }
+        await this.recordUnavailable(p,id,([408,429].includes(lookup.response.status)||lookup.response.status>=500)?'provider_unavailable':'provider_http_error');
+        continue;
+      }
       try {
-        if (!this.matchesIntent(data,p,id)) continue;
-        if (data.status === 'PENDING' || data.status === 'IN_PROCESS') {
-          if (!p.provider_id) await clipRpc(this.db,'pos_clip_attach',{...this.args(p),p_provider:id});
-          p = await this.read(request,actor);
-          if (requestCancellation && !paymentEvidence && !p.evidence?.provider_payment_seen
-            && p.state === 'pending' && p.provider_id === id && data.status === 'PENDING') {
+        const observed=this.classify(p,id,lookup.data);
+        // The old request remains authoritative even when the provider cannot
+        // give a complete financial proof. Only the authenticated correlated
+        // observation can attach a new provider ID.
+        if (observed.matchesIntent && !p.provider_id) {
+          await clipRpc(this.db,'pos_clip_attach',{...this.args(p),p_provider:id});
+          p=await this.read(request,actor);
+          if (p.state!=='pending' || p.provider_id!==id || (p.late_webhook_revision??0)!==webhookRevision) return this.publicState(p,'review');
+        }
+        if (!p.provider_id && observed.referenceMatched && observed.paymentEvidence)
+          await clipRpc(this.db,'pos_clip_note_provider_payment',{...this.args(p),p_provider:id});
+        if (observed.referenceMatched || p.provider_id===id) {
+          await this.persistObservation(p,id,observed);
+          p=await this.read(request,actor);
+          if (['completed','failed'].includes(p.state)) return this.publicState(p);
+          if ((p.late_webhook_revision??0)!==webhookRevision) return this.publicState(p,'review');
+        }
+        if (!observed.matchesIntent) continue;
+        if (observed.kind==='pending') {
+          const canCancelUnclaimed=!observed.paymentEvidence && !p.evidence?.provider_payment_seen
+            && p.state==='pending' && p.provider_id===id && observed.status==='PENDING';
+          if (requestCancellation && canCancelUnclaimed) {
             let canceled = false;
             try {
-              const result = await this.requestProvider(`payment/${encodeURIComponent(id)}`,'DELETE',undefined,10_000);
-              canceled = result.response.status === 200 && (result.data as {pinpad_request_id?:unknown}|null)?.pinpad_request_id === id;
+              const response = await this.requestProvider(`payment/${encodeURIComponent(id)}`,'DELETE',undefined,10_000);
+              canceled=response.response.status===200 && (response.data as {pinpad_request_id?:unknown}|null)?.pinpad_request_id===id;
             } catch { /* The terminal may have collected it; reconcile the original intent. */ }
             return await this.statusWithLookup(p,[id],lookupId,actor,false,undefined,canceled,false,false);
           }
-          return { ...this.publicState(p),canCancelUnclaimed:!paymentEvidence && !p.evidence?.provider_payment_seen && p.state === 'pending' && data.status === 'PENDING' };
+          return {...this.publicState(p,observed.paymentEvidence?'review':undefined),canCancelUnclaimed};
         }
-        const refund=this.fullRefundEvidence(p,id,data);
-        if (refund) {
-          if (!p.provider_id) await clipRpc(this.db,'pos_clip_attach',{...this.args(p),p_provider:id});
+        if (observed.kind==='refunded') {
           if (await clipRpc(this.db,'pos_clip_settle_active_refund',{
-            p_request:request,p_provider:id,p_revision:webhookRevision,p_evidence:refund,
+            p_request:request,p_provider:id,p_revision:webhookRevision,p_evidence:observed.evidence,
           })) return this.publicState(await this.read(request,actor));
           return this.publicState(p,'review');
         }
-        const canceled = data.status === 'CANCELED' || data.status === 'REJECTED';
-        const finalStatus = canceled || data.status === 'APPROVED' || data.status === 'COMPLETED';
-        const providerError = data.error as {code?:unknown} | undefined;
-        const chipRejected = data.status === 'REJECTED' && providerError?.code === chipReadRejection;
-        const paused = data.status === 'REJECTED' && providerError?.code === pauseRejection;
-        const sparseWithoutPayment = data.detail == null && data.transaction_id == null && data.receipt_no == null
-          && data.receipt_number == null
-          && (data.is_split_payment_enabled == null || data.is_split_payment_enabled === false)
-          && (data.is_retry_enabled == null || data.is_retry_enabled === false);
-        const resultSerials = Array.isArray(results) ? results.map(row => (row?.device as {id?:unknown}|undefined)?.id) : [];
-        const serialVerified = data.serial_number_pos === p.terminal_serial
-          || (data.serial_number_pos == null && resultSerials.length > 0 && resultSerials.every(serial => serial === p.terminal_serial));
-        // Some authenticated final responses omit the reader serial and device.
-        // A complete detail linked to the stored PinPad request can release its
-        // reservation while the financial outcome remains under review.
-        const linkedDetail = data.serial_number_pos == null && p.provider_id === id
-          && detail?.pages?.total === 1 && results && results.length > 0
-          && detail.pages.total_results === results.length
-          && results.every((row,index) => (row?.metadata as {pinpad_request_id?:unknown}|undefined)?.pinpad_request_id === id
-            && (resultSerials[index] === p.terminal_serial || row.device == null));
-        const linkedSparseEnd = p.parked_at && !p.reader_released_at && data.serial_number_pos == null
-          && p.provider_id === id && (data.status === 'CANCELED' || paused)
-          && sparseWithoutPayment && !paymentEvidence && !p.evidence?.provider_payment_seen
-          && [data.amount_paid,data.paid_amount,data.captured_amount,data.amount_captured,data.amount_refunded,data.tip_amount]
-            .every(value => clipCents(value ?? 0) === 0);
-        if (p.parked_at && !p.reader_released_at && finalStatus && (serialVerified || linkedDetail || linkedSparseEnd)) {
-            if (!p.provider_id) {
-              await clipRpc(this.db,'pos_clip_attach',{...this.args(p),p_provider:id});
-              p = await this.read(request,actor);
-              if (p.state !== 'pending' || p.provider_id !== id) return this.publicState(p);
-            }
-            await clipRpc(this.db,'pos_clip_release_reader',{...this.args(p),p_provider:id,p_serial:p.terminal_serial,
-              p_status:data.status,p_revision:webhookRevision});
+        if (observed.kind==='approved') {
+          if (p.manual_started || p.cash_collection_started) {
+            // The original provider capture and separate collection now need
+            // explicit reconciliation; never auto-record another sale.
+            return this.publicState(p,'review');
+          }
+          return await this.retryObservedApproval(p,id,actor) ?? this.publicState(await this.read(request,actor),'review');
         }
-        // Clip may omit the totals on a cancellation. The complete detail must still establish zero paid.
-        const paid = clipCents(canceled ? data.amount_paid ?? 0 : data.amount_paid);
-        // Clip can omit the summary tip. Approval still requires one verified transaction with zero tip.
-        const tip = clipCents(data.tip_amount ?? (canceled ? 0 : results?.[0]?.tip_amount));
-        // A manager can file Clip support's explicit no-capture confirmation
-        // for the conflicting rejected-detail case. Keep the disagreement in
-        // the journal, and reject any independent capture/refund evidence.
-        const rejectedDetail = results?.[0];
-        if (support && data.status === 'REJECTED' && data.amount_paid != null && paid === 0 && tip === 0
-          && p.parked_at && serialVerified && p.provider_id === id
-          && !['APPROVED','COMPLETED'].includes(p.reader_release_status ?? '')
-          && data.transaction_id == null && data.receipt_no == null && data.receipt_number == null
-          && data.is_split_payment_enabled !== true && data.is_retry_enabled !== true
-          && detail?.pages?.total === 1 && detail.pages.total_results === 1 && results?.length === 1
-          && rejectedDetail?.status === 'rejected' && (rejectedDetail.currency == null || rejectedDetail.currency === 'MXN')
-          && (rejectedDetail.device as {id?:unknown}|undefined)?.id === p.terminal_serial
-          && clipCents(rejectedDetail.paid_amount) === clipCents(p.quote.total)
-          && [data.paid_amount,data.captured_amount,data.amount_captured,data.amount_refunded,
-            rejectedDetail.amount_paid,rejectedDetail.captured_amount,rejectedDetail.amount_captured,
-            rejectedDetail.amount_refunded,rejectedDetail.tip_amount].every(value => clipCents(value ?? 0) === 0)) {
+        // An explicit support decision may close a conflicting rejected detail
+        // only under the existing parked-attempt and no-capture fences.
+        if (observed.kind==='conflicting' && observed.noCaptureSupportEvidence && support && p.parked_at
+          && observed.serialVerified && p.provider_id===id && !['APPROVED','COMPLETED'].includes(p.reader_release_status??'')) {
           await clipRpc(this.db,'pos_clip_settle_checked',{...this.args(p),p_provider:id,p_outcome:'failed',
-            p_evidence:{reference:data.reference,device:p.terminal_serial,amount_cents:clipCents(p.quote.total),paid_cents:0,
-              tip_cents:0,currency:'MXN',status:'REJECTED',webhook_revision:webhookRevision,detail_paid_amount_cents:clipCents(rejectedDetail.paid_amount),
-              confirmation_source:'clip_support_confirmed_no_capture',confirmation:support.confirmation,resolved_by:support.admin,
-              resolved_at:new Date().toISOString()}});
+            p_evidence:{...observed.noCaptureSupportEvidence,confirmation_source:'clip_support_confirmed_no_capture',
+              confirmation:support.confirmation,resolved_by:support.admin,resolved_at:new Date().toISOString()}});
           return this.publicState(await this.read(request,actor));
         }
-        if (tip !== 0 || (canceled && (paymentEvidence || p.evidence?.provider_payment_seen))) continue;
-        if (canceled && (data.transaction_id != null || data.receipt_no != null || data.receipt_number != null
-          || data.is_split_payment_enabled === true || data.is_retry_enabled === true
-          || paid !== 0 || clipCents(data.paid_amount ?? 0) !== 0
-          || clipCents(data.captured_amount ?? 0) !== 0 || clipCents(data.amount_captured ?? 0) !== 0
-          || clipCents(data.amount_refunded ?? 0) !== 0)) continue;
-        // Only a provider-authenticated lookup can bind a notification to this order.
-        if (!p.provider_id) {
-          await clipRpc(this.db, 'pos_clip_attach', { ...this.args(p),p_provider:id });
-          p = await this.read(request, actor);
-          if (p.state !== 'pending' || p.provider_id !== id) return this.publicState(p);
+        if (observed.kind==='canceled' && !observed.paymentEvidence && !p.evidence?.provider_payment_seen && p.provider_id===id) {
+          let evidence:Record<string,unknown>=observed.evidence;
+          if (observed.proof==='complete_zero_detail') {
+            // Complete zero-paid detail requires no operator inference.
+          } else if (observed.proof==='sparse_chip' && p.state==='pending') {
+            evidence={...evidence,confirmation_source:'pinpad_single_intent_chip_read_rejection'};
+          } else if (support && p.state==='pending') {
+            evidence={...evidence,confirmation_source:'clip_support_confirmed_no_capture',confirmation:support.confirmation,
+              resolved_by:support.admin,resolved_at:new Date().toISOString()};
+          } else if (observed.proof==='sparse_cancel'||observed.proof==='sparse_paused') {
+            const beforeDelivery=observed.proof==='sparse_cancel' && canceledBeforeDelivery;
+            if (!confirmedBeforeCard && !beforeDelivery) return this.publicState(p,'canceled_before_card_review');
+            evidence={...evidence,...(observed.proof==='sparse_paused'?{provider_rejection_code:pauseRejection}:{}),
+              confirmation_source:beforeDelivery?'clip_canceled_before_delivery':'operator_confirmed_before_card'};
+          } else return this.publicState(p,'review');
+          await clipRpc(this.db,'pos_clip_settle_checked',{...this.args(p),p_provider:id,p_outcome:'failed',p_evidence:evidence});
+          return this.publicState(await this.read(request,actor));
         }
-        const evidence = { reference:data.reference,amount_cents:clipCents(data.amount),paid_cents:paid,tip_cents:tip,
-          currency:'MXN',device:p.terminal_serial,status:data.status,transaction:'',webhook_revision:webhookRevision,
-          ...(chipRejected ? {provider_rejection_code:chipReadRejection} : {}) };
-        const matchesChipRejection = chipRejected && data.is_split_payment_enabled === false
-          && p.state === 'pending' && p.provider_id === id && sparseWithoutPayment;
-        if (canceled && Array.isArray(results)
-          && detail?.pages?.total_results === results.length
-          && (detail.pages.total === 1 || (detail.pages.total === 0 && results.length === 0)) && results.every(r =>
-            typeof r.status === 'string' && ['canceled','rejected','declined'].includes(r.status.toLowerCase())
-            && clipCents(r.paid_amount) === 0 && [r.amount_paid,r.captured_amount,r.amount_captured,r.tip_amount,r.amount_refunded]
-              .every(value => clipCents(value ?? 0) === 0))) {
-          await clipRpc(this.db, 'pos_clip_settle_checked', { ...this.args(p),p_provider:id,p_outcome:'failed',p_evidence:evidence });
-        } else if (matchesChipRejection) {
-          // The exact single-payment PinPad rejection reports that it could not read the chip.
-          await clipRpc(this.db, 'pos_clip_settle_checked', { ...this.args(p),p_provider:id,p_outcome:'failed',
-            p_evidence:{ ...evidence,confirmation_source:'pinpad_single_intent_chip_read_rejection' } });
-        } else if (support && canceled && p.state === 'pending' && p.provider_id === id && sparseWithoutPayment) {
-          // An authenticated terminal final state plus the matching Clip support confirmation.
-          await clipRpc(this.db, 'pos_clip_settle_checked', { ...this.args(p),p_provider:id,p_outcome:'failed',
-            p_evidence:{ ...evidence,confirmation_source:'clip_support_confirmed_no_capture',
-              confirmation:support.confirmation,resolved_by:support.admin,resolved_at:new Date().toISOString() } });
-        } else if ((data.status === 'CANCELED' || paused) && p.provider_id === id && sparseWithoutPayment) {
-          // A paused PinPad may report REJECTED before any card was presented.
-          const beforeDelivery = data.status === 'CANCELED' && canceledBeforeDelivery;
-          if (!confirmedBeforeCard && !beforeDelivery) return this.publicState(p,'canceled_before_card_review');
-          await clipRpc(this.db, 'pos_clip_settle_checked', { ...this.args(p),p_provider:id,p_outcome:'failed',
-            p_evidence:{ ...evidence, ...(paused ? {provider_rejection_code:pauseRejection} : {}),
-              confirmation_source:beforeDelivery ? 'clip_canceled_before_delivery' : 'operator_confirmed_before_card' } });
-        } else if (['COMPLETED','APPROVED'].includes(String(data.status)) && paid === clipCents(p.quote.total)
-          && Array.isArray(results) && results.length === 1 && detail?.pages?.total_results === 1 && detail?.pages?.total === 1) {
-          const approved=this.approvedEvidence(data,p,id);
-          if (!approved) continue;
-          await clipRpc(this.db, 'pos_clip_settle_checked', { ...this.args(p),p_provider:id,p_outcome:'completed',p_evidence:{...approved,webhook_revision:webhookRevision} });
-        } else return this.publicState(p, 'review');
-        return this.publicState(await this.read(request, actor));
-      } catch { /* Unknown or malformed evidence retains the original intent. */ }
+        return this.publicState(p,'review');
+      } catch { /* Durable normalized evidence is retained if settlement fails; the original attempt stays fenced. */ }
     }
     if (terminalCanceledByStaff && actor && providerSilent) {
       await clipRpc(this.db,'pos_clip_confirm_terminal_cancel_checked',{
@@ -545,6 +448,7 @@ export class ClipGateway {
       });
       return this.publicState(await this.read(request,actor));
     }
-    return this.publicState(p, ids.length > 0 ? 'review' : undefined);
+    // Re-read because observation may have committed even when settlement did not.
+    return this.publicState(await this.read(request,actor), ids.length>0?'review':undefined);
   }
 }

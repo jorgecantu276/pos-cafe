@@ -185,12 +185,28 @@ export async function clipDatabaseCases(db,connection,ids) {
   const {handleClipWebhook}=await import('../../supabase/functions/clip-webhook/index.ts');
   const integration=randomUUID(),integrationProvider='pinpad-'+randomUUID(),transaction=randomUUID();let posts=0;
   await rpc(cashier,'pos_clip_prepare',[integration,{...payload,pager_number:12}]);
+  const observedApprovals=new Map();
   const databaseFor=client=>({rpc:async(name,args)=>{
-    if((name==='pos_clip_lookup'||name==='pos_clip_note_provider_payment'))return {data:true,error:null}; // This baseline runs before migration 033.
+    if((name==='pos_clip_lookup'||name==='pos_clip_note_provider_payment'))return {data:true,error:null}; // Historical baseline predates these RPCs.
+    if(name==='pos_clip_record_observation') {
+      if(args.p_outcome==='approved') {
+        const facts=Object.fromEntries(Object.entries(args.p_observation).filter(([key])=>
+          !['reader_ended','payment_seen','identity_verified','reference_matched','proof_kind'].includes(key)));
+        observedApprovals.set(args.p_request,{...facts,status:args.p_status,webhook_revision:args.p_revision});
+      } else observedApprovals.delete(args.p_request);
+      return {data:true,error:null};
+    }
+    if(name==='pos_clip_replay_approved_observation') {
+      const proof=observedApprovals.get(args.p_request);
+      if(!proof)return {data:null,error:null};
+      name='pos_clip_settle';args={p_request:args.p_request,p_actor:args.p_actor,p_provider:args.p_provider,p_outcome:'completed',p_evidence:proof};
+    }
     if(name==='pos_clip_settle_checked') name='pos_clip_settle'; // The baseline predates migration 034.
     assert.ok(['pos_clip_get','pos_clip_claim','pos_clip_fail_prepared','pos_clip_attach','pos_clip_settle','pos_clip_notify'].includes(name));
     const keys=Object.keys(args);assert.ok(keys.every(key=>/^p_[a-z_]+$/.test(key)));
-    try {const result=await client.query(`select ${name}(${keys.map((key,index)=>key+'=> $'+(index+1)).join(',')}) result`,Object.values(args));return {data:result.rows[0].result,error:null};}
+    try {const result=await client.query(`select ${name}(${keys.map((key,index)=>key+'=> $'+(index+1)).join(',')}) result`,Object.values(args));
+      const data=result.rows[0].result;
+      return {data:name==='pos_clip_get'&&data?{...data,provider_settlement_evidence:observedApprovals.get(args.p_request)??null}:data,error:null};}
     catch(error){return {data:null,error:{message:error.message,code:error.code}};}
   }});
   const database=databaseFor(service);

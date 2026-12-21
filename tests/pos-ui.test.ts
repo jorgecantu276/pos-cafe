@@ -43,7 +43,7 @@ for(const [appearance, role, clipEnabled, manual, inactiveReader, parkedRun, con
   const alerts: string[] = [];
   let printJobs: salePrinting.SalePrintJob[] = [];
   const dispatches: string[] = [];
-  let clipApproved = false, clipLookupOutage = false, restoreClipJournal = false;
+  let clipApproved = false, clipLookupOutage = false, restoreClipJournal = false, parkedBackgroundLookups = 0;
   let clipAttempt: checkout.CheckoutReview|undefined;
   let clipResult: checkout.SavedOrder|undefined;
   let clipStarts = 0;
@@ -58,6 +58,7 @@ for(const [appearance, role, clipEnabled, manual, inactiveReader, parkedRun, con
       if(url==='/api/payments/clip?reader=1') return Response.json({state:inactiveReader?'terminal_not_active':'active',validForMs:10_000,checkedAt:'2026-12-06T12:25:00Z'});
       if(url.startsWith('/api/payments/clip?')) {
         const requested=new URL(url,'http://127.0.0.1').searchParams.get('request');
+        if (parked && clipAttempt?.requestId===requested) parkedBackgroundLookups++;
         if (nextClipAttempt && requested === nextClipAttempt) {
           const next = {...clipResultTemplate, id:'fixture-next-card',ticket_number:1236,total:85,pager_number:13};
           return Response.json({state:'completed',requestId:requested,order:next});
@@ -398,8 +399,13 @@ for(const [appearance, role, clipEnabled, manual, inactiveReader, parkedRun, con
         clipLookupOutage=false;
         foregroundBusy=true;
         clipApproved=true;
+        // The backend reconciliation worker settles the original request;
+        // the cashier's list polling only observes that durable result.
+        const workerResult=await client.rpc('pos_checkout',{p_payload:clipAttempt!.payload!});
+        clipResult=workerResult.data as checkout.SavedOrder;
         await reconnect();
         assert.equal(parkedAcknowledged,true);
+        assert.equal(parkedBackgroundLookups,0);
         assert.deepEqual(dispatches,['fixture-cash','fixture-next-card','fixture-order']);
         assert.match(screen.querySelector('dialog[aria-label="Venta guardada"]')?.textContent??'',/1236/);
         assert.equal(clipStarts,2);

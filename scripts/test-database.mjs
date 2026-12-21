@@ -28,6 +28,7 @@ import { clipSameTerminalManualCases } from './clip/same-terminal-manual-cases.m
 import { managerContinuityCases } from './clip/manager-continuity-cases.mjs';
 import { staleWorkerFlow } from './clip/stale-worker-flow.mjs';
 import { clipReconcileQueueCases } from './clip/reconcile-queue-cases.mjs';
+import { clipProviderObservationCases } from './clip/provider-observation-cases.mjs';
 import { clipReconcileConcurrencyCases } from './clip/reconcile-concurrency-cases.mjs';
 import { clipUnpaidTransferCases } from './clip/unpaid-transfer-cases.mjs';
 import { requiredPagerDatabaseCases } from './pagers/database-cases.mjs';
@@ -319,6 +320,8 @@ try {
   await db.query(await readFile(resolve(root,'supabase/migrations/202612170043_clip_reader_continuity.sql'),'utf8'));
   await db.query(await readFile(resolve(root,'supabase/migrations/202612170044_clip_record_existing_receipt.sql'),'utf8'));
   await db.query(await readFile(resolve(root,'supabase/migrations/202612200045_clip_transaction_identity.sql'),'utf8'));
+  await db.query(await readFile(resolve(root,'supabase/migrations/202612220046_clip_provider_observations.sql'),'utf8'));
+  assertions+=await clipProviderObservationCases(db,ids);
   assertions+=await clipReconcileQueueCases(db,ids);
   assertions+=await staleWorkerFlow(db,ids);
   assertions+=await managerContinuityCases(db,ids);
