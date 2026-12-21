@@ -155,7 +155,7 @@ try {
   pass('Isolated production build: all four administration routes render with real owner cookies and reject cashier cookies');
   const endpoint=url+'/api/payments/clip';
   const status=await fetch(endpoint,{headers:{cookie:owner.cookie()}});
-  assert.equal(status.status,200);assert.deepEqual(await status.json(),{enabled:false,payments:[]});
+  assert.equal(status.status,200);assert.deepEqual(await status.json(),{enabled:false,payments:[],hasMore:false,managerPrints:[]});
   assert.equal((await fetch(endpoint,{headers:{cookie:employee.cookie()}})).status,403);
   assert.equal((await fetch(endpoint)).status,401);
   const blocked=await fetch(endpoint,{method:'POST',headers:{cookie:employee.cookie(),Origin:url,'Content-Type':'application/json'},body:JSON.stringify({requestId:randomUUID(),payload:{payment_method:'tarjeta'}})});
