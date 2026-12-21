@@ -107,19 +107,31 @@ test('an absent, inactive or unverified terminal never creates a provider intent
     assert.equal(h.checks,1);assert.equal(h.posts,0);assert.equal(h.claims,0);assert.equal(h.settlements,0);
   }
 });
-test('a parked rejection with conflicting detail releases the device without settling the payment',async()=>{
-  const detail={pages:{total:1,total_results:1},results:[{status:'rejected',currency:'MXN',paid_amount:50,device:{id:config.serial},amount_refunded:0}]};
+test('Dec 20 $130 issuer rejection releases the parked device without settling conflicting payment evidence',async()=>{
+  const detail={pages:{total:1,total_results:1},results:[{status:'rejected',currency:'MXN',paid_amount:130,device:{id:config.serial},amount_refunded:0}]};
+  const incident={amount:'130.00',amount_paid:'0.00',error:{code:'RE-ISS01'},detail};
   for (const [status,serial,expected] of [['REJECTED',config.serial,1],['PENDING',config.serial,0],['REJECTED','OTHER',0]] as const) {
-    const h=harness({change:{status,amount_paid:'0.00',serial_number_pos:serial,detail}});
+    const h=harness({total:130,change:{...incident,status,serial_number_pos:serial}});
     h.payment.state='pending';h.payment.provider_id=provider;h.payment.parked_at='2026-12-12';
     await h.gateway.status(request,actor);
     assert.equal(h.releases,expected);assert.equal(h.settlements,0);assert.equal(h.posts,0);
   }
-  const h=harness({change:{status:'REJECTED',amount_paid:'0.00',serial_number_pos:config.serial,detail}});
+  const h=harness({total:130,change:{...incident,status:'REJECTED',serial_number_pos:config.serial}});
   h.payment.state='pending';h.payment.provider_id=provider;h.payment.parked_at='2026-12-12';
   assert.equal((await h.gateway.status(request,null,undefined,false,{admin:actor,confirmation:'CASO-12345'})).state,'failed');
   assert.equal(h.releases,1);assert.equal(h.settlements,1);
-  assert.equal((h.settlementEvidence as {detail_paid_amount_cents:number}).detail_paid_amount_cents,5000);
+  assert.equal((h.settlementEvidence as {detail_paid_amount_cents:number}).detail_paid_amount_cents,13000);
+});
+
+test('a matching summary cannot release or settle a reader with contradictory detail identity',async()=>{
+  for (const identity of [{device:{id:'OTHER'}},{metadata:{pinpad_request_id:'pinpad-'+randomUUID()}}]) {
+    const row={status:'rejected',currency:'MXN',paid_amount:0,device:{id:config.serial},amount_refunded:0,...identity};
+    const h=harness({change:{status:'REJECTED',amount_paid:'0.00',serial_number_pos:config.serial,
+      detail:{pages:{total:1,total_results:1},results:[row]}}});
+    h.payment.state='pending';h.payment.provider_id=provider;h.payment.parked_at='2026-12-12';
+    await h.gateway.status(request,actor);
+    assert.equal(h.releases,0);assert.equal(h.settlements,0);assert.equal(h.posts,0);
+  }
 });
 
 test('an ambiguous error after PinPad dispatch keeps the original attempt and never resends',async()=>{
@@ -216,6 +228,18 @@ test('an approved payment combines the verified card and loyalty amounts exactly
   assert.equal((h.settlementEvidence as Record<string,unknown>).transaction_paid_cents,21121);
   assert.equal((h.settlementEvidence as Record<string,unknown>).loyalty_cents,1379);
   assert.equal(JSON.stringify(h.settlementEvidence).includes('spent_points'),false);
+});
+test('Dec 20 $205 approval combines $58.91 card and $146.09 points exactly once',async()=>{
+  const detail={pages:{total:1,total_results:1},results:[{transaction_id:randomUUID(),status:'approved',currency:'MXN',amount:205,
+    paid_amount:58.91,tip_amount:0,amount_refunded:0,device:{id:config.serial},
+    payment_method:{card:{loyalty:{apply:'true',spent_points:100,amount:146.09}}}}]};
+  const h=harness({total:205,change:{status:'APPROVED',amount:'205.00',amount_paid:'205.00',detail}});
+  assert.equal((await h.gateway.start(request,actor)).state,'completed');
+  assert.equal((await h.gateway.status(request,actor)).state,'completed');
+  assert.equal(h.posts,1);assert.equal(h.settlements,1);
+  assert.equal((h.settlementEvidence as Record<string,unknown>).paid_cents,20500);
+  assert.equal((h.settlementEvidence as Record<string,unknown>).transaction_paid_cents,5891);
+  assert.equal((h.settlementEvidence as Record<string,unknown>).loyalty_cents,14609);
 });
 test('loyalty cannot turn a partial or contradictory payment into a sale',async()=>{
   for(const loyalty of [undefined,{apply:'false',spent_points:100,amount:3.06},{apply:'true',spent_points:0,amount:3.06},

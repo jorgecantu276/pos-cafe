@@ -318,6 +318,7 @@ try {
   await db.query(await readFile(resolve(root,'supabase/migrations/202612080042_clip_manager_continuity.sql'),'utf8'));
   await db.query(await readFile(resolve(root,'supabase/migrations/202612170043_clip_reader_continuity.sql'),'utf8'));
   await db.query(await readFile(resolve(root,'supabase/migrations/202612170044_clip_record_existing_receipt.sql'),'utf8'));
+  await db.query(await readFile(resolve(root,'supabase/migrations/202612200045_clip_transaction_identity.sql'),'utf8'));
   assertions+=await clipReconcileQueueCases(db,ids);
   assertions+=await staleWorkerFlow(db,ids);
   assertions+=await managerContinuityCases(db,ids);

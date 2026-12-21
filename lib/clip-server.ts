@@ -212,9 +212,16 @@ export class ClipGateway {
     return this.status(request, actor);
   }
   private matchesIntent(data: Record<string, unknown>, p: Payment, id: string) {
+    const detail = data.detail as {results?:Record<string,unknown>[]} | undefined;
+    const results = detail?.results;
     return data.pinpad_request_id === id && data.reference === `pos-${p.request_id}`
       && clipCents(data.amount) === clipCents(p.quote.total)
-      && (data.serial_number_pos == null || data.serial_number_pos === p.terminal_serial);
+      && (data.serial_number_pos == null || data.serial_number_pos === p.terminal_serial)
+      && (!Array.isArray(results) || results.every(row => {
+        const serial = (row?.device as {id?:unknown}|undefined)?.id;
+        const intent = (row?.metadata as {pinpad_request_id?:unknown}|undefined)?.pinpad_request_id;
+        return row && (serial == null || serial === p.terminal_serial) && (intent == null || intent === id);
+      }));
   }
   private approvedEvidence(data:Record<string,unknown>,p:Payment,id:string) {
     const detail=data.detail as {pages?:{total_results?:number;total?:number};results?:Record<string,unknown>[]} | undefined;

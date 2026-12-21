@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 
-// Disposable database, synthetic provider evidence, migrations through 039.
+// Disposable database, synthetic provider evidence, migrations through 045.
 export async function clipReconcileQueueCases(db,ids) {
-  const register=randomUUID(),request=randomUUID(),product=randomUUID(),provider=`pinpad-${randomUUID()}`,transaction=randomUUID(),worker=randomUUID(),other=randomUUID();
+  const register=randomUUID(),request=randomUUID(),product=randomUUID(),provider=`pinpad-${randomUUID()}`,transaction='a'+randomUUID().slice(1),worker=randomUUID(),other=randomUUID();
   const call=async(name,...args)=>(await db.query(`select public.${name}(${args.map((_,i)=>'$'+(i+1)).join(',')}) value`,args)).rows[0].value;
   let checks=0;const equal=(a,b)=>{assert.deepEqual(a,b);checks++;};
   const rejected=async (action,pattern)=>{
@@ -32,6 +32,20 @@ export async function clipReconcileQueueCases(db,ids) {
     equal((await db.query('select quantity from public.pos_inventory_items where product_id=$1',[product])).rows[0].quantity,4);
     equal((await db.query('select count(*)::int n from public.pos_inventory_movements where product_id=$1 and kind=$2',[product,'sale'])).rows[0].n,1);
     equal((await db.query('select status from cafe_private.clip_shift_adjustments where request_id=$1',[request])).rows[0].status,'approved');
+    // A differently cased UUID is still the same provider transaction. Recovery
+    // must roll back the entire attempted second sale, even after a lost webhook.
+    await db.query('savepoint case_replay_fixture');
+    const caseReplay=randomUUID(),caseProvider=`pinpad-${randomUUID()}`;
+    await db.query("insert into cafe_private.clip_payments(request_id,actor_id,register_id,payload,quote,state,terminal_serial,provider_id,parked_at,evidence) values($1,$2,$3,'{}',$4,'failed','TESTQUEUE',$5,now(),jsonb_build_object('provider_recheck',true))",[caseReplay,ids.cashier,register,quote,caseProvider]);
+    await db.query('set local role service_role');
+    await rejected(()=>call('pos_clip_recover_failed_approval',caseReplay,caseProvider,0,{...evidence,reference:`pos-${caseReplay}`,transaction:transaction.toUpperCase()},null),/duplicate key value/);
+    await db.query('reset role');
+    equal((await db.query('select count(*)::int n from public.orders where request_id=$1',[caseReplay])).rows[0].n,0);
+    equal((await db.query('select provider_transaction,state from cafe_private.clip_payments where request_id=$1',[caseReplay])).rows[0],{provider_transaction:null,state:'failed'});
+    // Restore the fixture's inventory hold and all associated state before
+    // exercising the independent worker scenarios below.
+    await db.query('rollback to savepoint case_replay_fixture');
+    await db.query('release savepoint case_replay_fixture');
     const duplicate=randomUUID(),duplicateProvider=`pinpad-${randomUUID()}`;
     await db.query("insert into cafe_private.clip_payments(request_id,actor_id,register_id,payload,quote,state,terminal_serial,provider_id,parked_at,manual_started,evidence) values($1,$2,$3,'{}',$4,'failed','TESTQUEUE',$5,now(),true,jsonb_build_object('provider_recheck',true))",[duplicate,ids.cashier,register,quote,duplicateProvider]);
     await db.query('set local role service_role');
